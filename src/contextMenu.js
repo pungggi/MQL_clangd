@@ -522,7 +522,13 @@ async function OpenTradingTerminal(eaPath, mql5Root) {
             if (portableSwitch) args.push(portableSwitch);
             if (iniPath) args.push(`/config:${iniPath}`);
             _oc.appendLine(`[Auto-attach] Spawning: "${TerminalDir}" ${args.join(' ')}`);
-            _oc.show(true);
+            // Respect Compile.ShowOutputPanel: "Compile and Open Terminal" reaches
+            // this spawn path as the compile's success action, so it must not force
+            // the Output panel open when the setting is off (#79). The standalone
+            // auto-attach flow keeps its own reveals (INI path/content above).
+            if (config.get('Compile.ShowOutputPanel', true)) {
+                _oc.show(true);
+            }
             const proc = childProcess.spawn(TerminalDir, args, { detached: true, stdio: 'ignore' });
             proc.on('error', (err) => {
                 mqlLogger.error('Terminal launch error:', err);

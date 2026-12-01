@@ -1,5 +1,11 @@
 # Changelog
-                                                 
+
+## Unreleased
+
+### Fixes
+
+- **Syntax checks no longer force the Output panel open** (#79): only a manually started check or compile now reveals the MQL Output channel, and a new setting `mql_tools.Compile.ShowOutputPanel` (default: on) lets you keep the panel closed even then. Background syntax checks (`CheckOnSave`, `AutoCheck`, the startup check) never open the panel: they keep writing the full log to the channel and reporting diagnostics in the Problems panel, so you can open *View → Output → MQL* yourself whenever you want the details. Log content and diagnostics are unchanged. The non-Wine spawn diagnostics of *Compile and Open Terminal* honor the same setting; the auto-attach INI dump from the standalone *Open Trading Terminal* command still opens the panel as before.
+
 ## 1.4.0 (pre-release)
 
 ### Fixes
