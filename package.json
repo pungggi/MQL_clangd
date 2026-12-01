@@ -301,6 +301,11 @@
                     "default": "default",
                     "markdownDescription": "CPU instruction set for compiled EX5 files. Controls which SIMD instructions the MQL5 compiler uses. Only applies to MQL5 compilation (MetaEditor). **MQL4 is not affected.**\n\n| Value | Instructions | Notes |\n|-------|-------------|-------|\n| `default` | No change | Uses whatever is currently set in MetaEditor |\n| `x64` | X64 Regular | Maximum compatibility (Market-ready) |\n| `avx` | AVX | Advanced Vector Extensions |\n| `avx2` | AVX2 + FMA3 | Fused Multiply-Add + wider vectors |\n| `avx512` | AVX512 + FMA3 | Highest performance on modern CPUs |\n\n⚠️ Programs compiled with AVX/AVX2/AVX512 will **not** run on CPUs that don't support the selected instruction set."
                 },
+                "mql_tools.Compile.ShowOutputPanel": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Reveal the MQL Output panel when a check or compile starts manually. Background syntax checks (CheckOnSave / AutoCheck) never open the panel; logs are still written and can be viewed manually."
+                },
                 "mql_tools.Compile.RunTaskOnSuccess": {
                     "type": "string",
                     "default": "",

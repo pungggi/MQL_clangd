@@ -952,6 +952,11 @@ function shouldFocusProblemsPanel(hasErrors, options = {}) {
     return Boolean(hasErrors) && !options.background;
 }
 
+function shouldShowOutputPanel(options = {}, settingValue = true) {
+    if (options.background) return false;
+    return Boolean(settingValue);
+}
+
 function shouldRunCompileSuccessAction(hasErrors, options = {}) {
     return !hasErrors && typeof options.onSuccess === 'function';
 }
@@ -1125,7 +1130,13 @@ async function Compile(rt, context, options = {}) {
 
     // Compile all targets
     outputChannel.clear();
-    outputChannel.show(true);
+    // Reveal the Output channel only for explicit user-invoked runs that have
+    // not disabled it. Background checks (CheckOnSave / AutoCheck / startup)
+    // keep writing to the channel but never open the panel (#79).
+    const showOutputSetting = vscode.workspace.getConfiguration('mql_tools').get('Compile.ShowOutputPanel', true);
+    if (shouldShowOutputPanel(options, showOutputSetting)) {
+        outputChannel.show(true);
+    }
 
     // Always clear previous MetaEditor diagnostics so Problems reflects the last run.
     // (We keep lightweight diagnostics in a separate collection.)
@@ -2366,6 +2377,7 @@ module.exports = {
     buildMetaEditorCmd,
     normalizeSpecialLiteralSpacing,
     shouldFocusProblemsPanel,
+    shouldShowOutputPanel,
     shouldRunCompileSuccessAction,
     runCompileSuccessAction,
     shouldRunConfiguredPostCompileTask,

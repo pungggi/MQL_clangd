@@ -14,6 +14,7 @@ const {
     buildMetaEditorCmd,
     normalizeSpecialLiteralSpacing,
     shouldFocusProblemsPanel,
+    shouldShowOutputPanel,
     shouldRunCompileSuccessAction,
     runCompileSuccessAction,
     resolveHeaderCompilePlan
@@ -145,6 +146,28 @@ suite('Problems panel focus helper tests', () => {
 
     test('returns false for background error runs', () => {
         assert.strictEqual(shouldFocusProblemsPanel(true, { background: true }), false);
+    });
+});
+
+suite('Output panel reveal helper tests', () => {
+    test('returns true for manual runs by default', () => {
+        assert.strictEqual(shouldShowOutputPanel({}), true);
+    });
+
+    test('returns true for manual runs when the setting is enabled', () => {
+        assert.strictEqual(shouldShowOutputPanel({}, true), true);
+    });
+
+    test('returns false for manual runs when the setting is disabled', () => {
+        assert.strictEqual(shouldShowOutputPanel({}, false), false);
+    });
+
+    test('returns false for background checks even when the setting is enabled', () => {
+        assert.strictEqual(shouldShowOutputPanel({ background: true }, true), false);
+    });
+
+    test('returns false for background checks even when the setting is disabled', () => {
+        assert.strictEqual(shouldShowOutputPanel({ background: true }, false), false);
     });
 });
 
