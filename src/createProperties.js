@@ -1049,27 +1049,44 @@ async function parseClangdSuppressions(clangdFilePath) {
         let inDiagnostics = false;
         let inSuppress = false;
 
-        for (const line of content.split('\n')) {
+        for (const rawLine of content.split(/\r?\n/)) {
+            const line = rawLine.replace(/^\uFEFF/, '');
             const trimmed = line.trim();
-            if (trimmed.startsWith('Diagnostics:')) {
-                inDiagnostics = true;
+
+            if (!trimmed || trimmed.startsWith('#')) {
                 continue;
             }
-            if (inDiagnostics && trimmed.startsWith('Suppress:')) {
-                inSuppress = true;
-                continue;
-            }
-            if (inDiagnostics && trimmed.startsWith('ClangTidy:')) {
+
+            // Leaving the top-level Diagnostics block at any other column-0 key.
+            if (!/^[ \t]/.test(line)) {
                 inSuppress = false;
-                break;
+                inDiagnostics = /^Diagnostics:[ \t]*(?:#.*)?$/.test(trimmed);
+                continue;
             }
-            if (inSuppress && trimmed.startsWith('- ')) {
-                const suppression = trimmed.substring(2).trim();
+
+            if (!inDiagnostics) {
+                continue;
+            }
+
+            if (/^Suppress:[ \t]*/.test(trimmed)) {
+                const inlineVal = trimmed.slice('Suppress:'.length).split('#')[0].trim();
+                // Scalar/inline values (such as `Suppress: '*'`) do not open a block list.
+                inSuppress = inlineVal === '';
+                continue;
+            }
+
+            if (inSuppress) {
+                if (!trimmed.startsWith('- ')) {
+                    // Any non-list line ends the Suppress block list (e.g. ClangTidy:).
+                    inSuppress = false;
+                    continue;
+                }
+                const withoutComment = trimmed.substring(2).split('#')[0].trim();
+                const cleaned = withoutComment.replace(/^["']/, '').replace(/["']$/, '').trim();
                 // Ignore wildcard suppressions written by MinimalMode / SuppressAllDiagnostics
                 // so disabling those settings later restores normal suppression lists.
-                if (suppression && !suppression.startsWith('#') &&
-                    suppression !== '*' && suppression !== "'*'" && suppression !== '"*"') {
-                    suppressions.push(suppression);
+                if (cleaned && cleaned !== '*') {
+                    suppressions.push(cleaned);
                 }
             }
         }

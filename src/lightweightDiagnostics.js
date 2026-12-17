@@ -268,8 +268,10 @@ function analyzeDocument(document) {
             if (!conditionTrimmed || isFullyParenthesized(conditionTrimmed)) continue;
             // Has a single = (not ==, !=, <=, >=)
             const hasAssignment = /[^=!<>]=[^=]/.test(cond.condition);
-            // Has a comparison operator (intentional assignment pattern)
-            const hasComparison = /[=!<>]=/.test(cond.condition);
+            // Has a comparison operator (==, !=, <=, >=, or standalone < / >
+            // excluding ->, <<, >>) — intentional assignment-and-compare idiom
+            // such as `if ((handle = FileOpen(...)) > 0)` or `if ((x = f()) != 0)`.
+            const hasComparison = /(?:[=!<>]=|(?<![<-])<(?!<)|(?<![>-])>(?!>))/.test(cond.condition);
             // Simple assignment like if(x=5) but NOT if((x=5)!=0)
             if (hasAssignment && !hasComparison) {
                 const diag = new vscode.Diagnostic(
@@ -369,7 +371,9 @@ function updateDiagnostics(document) {
             clearTimeout(existingTimer);
             diagnosticTimers.delete(document.uri);
         }
-        getLightweightDiagnostics().delete(document.uri);
+        if (_lightweightDiagnostics) {
+            _lightweightDiagnostics.delete(document.uri);
+        }
         return;
     }
     const existingTimer = diagnosticTimers.get(document.uri);
@@ -377,7 +381,9 @@ function updateDiagnostics(document) {
     const newTimer = setTimeout(() => {
         diagnosticTimers.delete(document.uri);
         if (!isLightweightDiagnosticsEnabled()) {
-            getLightweightDiagnostics().delete(document.uri);
+            if (_lightweightDiagnostics) {
+                _lightweightDiagnostics.delete(document.uri);
+            }
             return;
         }
         const diagnostics = analyzeDocument(document);
@@ -398,7 +404,9 @@ function clearDiagnostics(document) {
 
     }
 
-    getLightweightDiagnostics().delete(document.uri);
+    if (_lightweightDiagnostics) {
+        _lightweightDiagnostics.delete(document.uri);
+    }
 
 }
 

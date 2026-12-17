@@ -2026,4 +2026,43 @@ suite('createProperties — clangd diagnostic suppression and MinimalMode (issue
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
+
+    test('parseClangdSuppressions does not leak CompileFlags.Add entries after scalar Suppress: \'*\' without ClangTidy', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-clangd-parse-'));
+        try {
+            const file = path.join(tmpDir, '.clangd');
+            fs.writeFileSync(file, [
+                'Diagnostics:',
+                "  Suppress: '*'",
+                'CompileFlags:',
+                '  Add:',
+                '    - -Wno-everything',
+                ''
+            ].join('\n'), 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(file), []);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('parseClangdSuppressions strips inline # comments and quotes before wildcard check and exits on non-list lines', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-clangd-parse-'));
+        try {
+            const file = path.join(tmpDir, '.clangd');
+            fs.writeFileSync(file, [
+                'Diagnostics:',
+                '  Suppress:',
+                "    - '*' # silence all",
+                '    - "custom_code" # keep me',
+                '    - plain_code',
+                '  UnusedIncludes: None',
+                '  Add:',
+                '    - -Wno-everything',
+                ''
+            ].join('\n'), 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(file), ['custom_code', 'plain_code']);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });

@@ -179,6 +179,25 @@ suite('lightweightDiagnostics — balanced condition extraction (issue #81)', ()
         assert.deepStrictEqual(extractControlConditions('  #  if (DEBUG = 1)'), []);
     });
 
+    test('does not flag intentional assignment compared with standalone < or >', () => {
+        const gtDoc = makeDoc('if ((handle = FileOpen("data.csv", FILE_READ)) > 0) { }');
+        assert.deepStrictEqual(codes(analyzeDocument(gtDoc)), []);
+
+        const ltDoc = makeDoc('while ((n = readNext()) < limit) { }');
+        assert.deepStrictEqual(codes(analyzeDocument(ltDoc)), []);
+    });
+
+    test('still flags assignment when ->, <<, or >> appear in condition (not comparison operators)', () => {
+        const arrowDoc = makeDoc('if (ptr->val = 1) { }');
+        assert.deepStrictEqual(codes(analyzeDocument(arrowDoc)), ['assignment-in-condition']);
+
+        const shlDoc = makeDoc('if (mask = 1 << 3) { }');
+        assert.deepStrictEqual(codes(analyzeDocument(shlDoc)), ['assignment-in-condition']);
+
+        const shrDoc = makeDoc('if (half = total >> 1) { }');
+        assert.deepStrictEqual(codes(analyzeDocument(shrDoc)), ['assignment-in-condition']);
+    });
+
     test('skips incomplete multi-line conditions without crashing or false positives', () => {
         const doc = makeDoc('if (a &&\n    b) { x = 1; }');
         assert.deepStrictEqual(codes(analyzeDocument(doc)), []);

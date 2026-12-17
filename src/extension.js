@@ -488,11 +488,12 @@ function resolveScriptCompileFollowUp(rt, hasErrors, { useWine, platform = proce
  * @param {number} rt           - Compile mode (COMPILE_MODE_CHECK, COMPILE_MODE_COMPILE, COMPILE_MODE_SCRIPT)
  * @param {string} pathToCompile - Absolute path to the MQL source file
  * @param {object} _context      - VS Code extension context
+ * @param {object} [options]     - Optional run flags (`{ background?: boolean }`)
  * @returns {Promise<boolean|string>} - Returns false/null on success, true for generic compilation
  *                                      errors (logged to output/problems), or a string for specific
  *                                      setup/environment errors.
  */
-async function compilePath(rt, pathToCompile, _context) {
+async function compilePath(rt, pathToCompile, _context, options = {}) {
     const config = vscode.workspace.getConfiguration('mql_tools');
     const fileName = pathModule.basename(pathToCompile);
     const extension = pathModule.extname(pathToCompile).toLowerCase();
@@ -755,8 +756,9 @@ async function compilePath(rt, pathToCompile, _context) {
             // MetaEditor output to valid Linux paths when running under Wine.
             log = replaceLog(data, rt === COMPILE_MODE_CHECK, useWine ? winePrefix : '');
 
-            // Publish MetaEditor diagnostics to the Problems panel
-            if (log.diagnostics.length > 0) {
+            // Publish MetaEditor diagnostics to the Problems panel unless
+            // MinimalMode was turned on while a background check was in flight.
+            if (log.diagnostics.length > 0 && shouldPublishCompileDiagnostics(options)) {
                 const diagnosticsMap = new Map();
                 for (const diag of log.diagnostics) {
                     const uri = vscode.Uri.file(diag.file);
@@ -986,6 +988,11 @@ function shouldRunAutoCheck(config) {
 function shouldAutoRegenerateProperties(config) {
     const cfg = config || vscode.workspace.getConfiguration('mql_tools');
     return !isMinimalMode(cfg);
+}
+
+function shouldPublishCompileDiagnostics(options = {}, config) {
+    if (options.background && isMinimalMode(config)) return false;
+    return true;
 }
 
 function shouldFocusProblemsPanel(hasErrors, options = {}) {
@@ -1239,11 +1246,19 @@ async function Compile(rt, context, options = {}) {
         },
         async () => {
             for (const pathToCompile of pathsToCompile) {
-                const error = await compilePath(rt, pathToCompile, context);
+                const error = await compilePath(rt, pathToCompile, context, { background: Boolean(options.background) });
                 if (error) hasErrors = true;
             }
         }
     );
+
+    // If MinimalMode was switched on while a background check was running,
+    // skip post-compile side effects (such as clangd restart) and ensure no
+    // diagnostics linger in the Problems panel.
+    if (!shouldPublishCompileDiagnostics(options)) {
+        if (diagnosticCollection) diagnosticCollection.clear();
+        return;
+    }
 
     // Restart clangd only when compile_commands.json or .clangd changed during
     // this run. A plain compile does not touch clangd inputs; restarting the
@@ -2458,6 +2473,7 @@ module.exports = {
     shouldRunCheckOnSave,
     shouldRunAutoCheck,
     shouldAutoRegenerateProperties,
+    shouldPublishCompileDiagnostics,
     shouldFocusProblemsPanel,
     shouldShowOutputPanel,
     shouldRunCompileSuccessAction,

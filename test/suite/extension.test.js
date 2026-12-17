@@ -1,4 +1,7 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const vscodeMock = require('../mocks/vscode');
 
 // Load the modules under test. The `vscode` module hook is installed centrally
@@ -18,13 +21,14 @@ const {
     shouldRunCheckOnSave,
     shouldRunAutoCheck,
     shouldAutoRegenerateProperties,
+    shouldPublishCompileDiagnostics,
     shouldFocusProblemsPanel,
     shouldShowOutputPanel,
     shouldRunCompileSuccessAction,
     runCompileSuccessAction,
     resolveHeaderCompilePlan
 } = extension;
-const { normalizePath, generatePortableSwitch, safeConfigUpdate, Cpp_prop } = require('../../src/createProperties');
+const { normalizePath, generatePortableSwitch, safeConfigUpdate, Cpp_prop, CreateProperties } = require('../../src/createProperties');
 
 suite('Core Logic Unit Tests (Independent)', () => {
 
@@ -214,6 +218,15 @@ suite('MinimalMode and background job policy helpers (issue #81)', () => {
     test('individual flags still work independently when MinimalMode is false', () => {
         assert.strictEqual(shouldRunCheckOnSave(makeConfig({ CheckOnSave: false })), false);
         assert.strictEqual(shouldRunAutoCheck(makeConfig({ 'AutoCheck.Enabled': true })), true);
+    });
+
+    test('shouldPublishCompileDiagnostics blocks in-flight background diagnostics when MinimalMode turns on', () => {
+        const minimalOn = makeConfig({ MinimalMode: true });
+        const minimalOff = makeConfig({ MinimalMode: false });
+        assert.strictEqual(shouldPublishCompileDiagnostics({ background: true }, minimalOn), false);
+        assert.strictEqual(shouldPublishCompileDiagnostics({ background: true }, minimalOff), true);
+        assert.strictEqual(shouldPublishCompileDiagnostics({ background: false }, minimalOn), true);
+        assert.strictEqual(shouldPublishCompileDiagnostics({}, minimalOn), true);
     });
 });
 
@@ -477,6 +490,43 @@ suite('safeConfigUpdate Tests (Issue #21)', () => {
         } finally {
             vscodeMock.workspace.workspaceFolders = prevFolders;
             vscodeMock.workspace._configMock = null;
+        }
+    });
+
+    test('CreateProperties writes lowercase "disabled" for C_Cpp.intelliSenseEngine (issue #81)', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-create-props-'));
+        const updates = [];
+        const prevFolders = vscodeMock.workspace.workspaceFolders;
+        const prevFindFiles = vscodeMock.workspace.findFiles;
+        const prevActiveEditor = vscodeMock.window.activeTextEditor;
+        vscodeMock.window.activeTextEditor = undefined;
+        vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: tmpDir }, name: 'MQL5' }];
+        vscodeMock.workspace.findFiles = () => Promise.resolve([]);
+        vscodeMock.workspace._configMock = {
+            Metaeditor: { Include4Dir: '', Include5Dir: '' },
+            Clangd: { UseUtf8Mirror: false, PreserveSuppressions: 'never', SuppressAllDiagnostics: false },
+            MinimalMode: false,
+            get: (key, fallback) => {
+                if (key === 'clangd.fallbackFlags') return [];
+                return fallback;
+            },
+            update: (key, value) => {
+                updates.push([key, value]);
+                return Promise.resolve();
+            },
+            inspect: () => ({ defaultValue: 'default' })
+        };
+        try {
+            await CreateProperties(true);
+            const cppUpdate = updates.find(([key]) => key === 'C_Cpp.intelliSenseEngine');
+            assert.ok(cppUpdate, 'CreateProperties should update C_Cpp.intelliSenseEngine');
+            assert.strictEqual(cppUpdate[1], 'disabled');
+        } finally {
+            vscodeMock.workspace.workspaceFolders = prevFolders;
+            vscodeMock.workspace.findFiles = prevFindFiles;
+            vscodeMock.window.activeTextEditor = prevActiveEditor;
+            vscodeMock.workspace._configMock = null;
+            fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 });
