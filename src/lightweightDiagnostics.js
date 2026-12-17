@@ -16,6 +16,121 @@ const diagnosticTimers = new Map();
 const DEBOUNCE_DELAY = 600; // ms
 
 /**
+ * Determine whether lightweight diagnostics are enabled for the given config.
+ * Disabled when MinimalMode is active or Diagnostics.Lightweight is false.
+ * @param {object} [config]
+ * @returns {boolean}
+ */
+function isLightweightDiagnosticsEnabled(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (typeof cfg.get === 'function') {
+        if (cfg.get('MinimalMode', false) === true) return false;
+        return cfg.get('Diagnostics.Lightweight', true) !== false;
+    }
+    if (cfg.MinimalMode) return false;
+    return cfg.Diagnostics?.Lightweight !== false;
+}
+
+/**
+ * Replace string and char literal contents with spaces while keeping quote
+ * delimiters and exact column positions. Prevents `=` or parentheses inside
+ * literals (including escaped quotes) from confusing condition scanning.
+ * @param {string} line
+ * @returns {string}
+ */
+function maskLiteralsInLine(line) {
+    let out = '';
+    let quote = null;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (quote) {
+            if (ch === '\\' && i + 1 < line.length) {
+                out += '  ';
+                i++;
+                continue;
+            }
+            if (ch === quote) {
+                quote = null;
+                out += ch;
+            } else {
+                out += ' ';
+            }
+        } else if (ch === '"' || ch === '\'') {
+            quote = ch;
+            out += ch;
+        } else {
+            out += ch;
+        }
+    }
+    return out;
+}
+
+/**
+ * Return true when `expr` is wrapped in a single matching outer pair of
+ * parentheses, e.g. `(x = func())` — the C/MQL convention for intentional
+ * assignment inside `if ((x = func()))`. Returns false for `(a) && (b = 1)`.
+ * @param {string} expr - Trimmed condition text (with literals already masked)
+ * @returns {boolean}
+ */
+function isFullyParenthesized(expr) {
+    if (!expr.startsWith('(') || !expr.endsWith(')')) return false;
+    let depth = 0;
+    for (let i = 0; i < expr.length; i++) {
+        if (expr[i] === '(') depth++;
+        else if (expr[i] === ')') {
+            depth--;
+            if (depth === 0) {
+                return i === expr.length - 1;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Extract every balanced `if (...)` / `while (...)` condition on a single
+ * comment-stripped line, along with exact `[start, end]` column offsets.
+ * Stops at the matching `)` for each condition so statements in the body on
+ * the same line (e.g. `if(cond) foo(); bar = true; baz()`) are never included.
+ * @param {string} codeLine
+ * @returns {Array<{keyword: string, condition: string, start: number, end: number}>}
+ */
+function extractControlConditions(codeLine) {
+    const masked = maskLiteralsInLine(codeLine);
+    const results = [];
+    const headerRegex = /\b(if|while)[ \t]*\(/g;
+    let match;
+    while ((match = headerRegex.exec(masked)) !== null) {
+        const start = match.index;
+        // Skip preprocessor directives like `#if (...)` or `#  if (...)`
+        if (masked.slice(0, start).trim() === '#') continue;
+
+        const openParen = start + match[0].length - 1;
+        let depth = 1;
+        let pos = openParen + 1;
+        while (pos < masked.length && depth > 0) {
+            if (masked[pos] === '(') depth++;
+            else if (masked[pos] === ')') depth--;
+            pos++;
+        }
+        // Unbalanced on this line (multi-line condition or partial typing): skip
+        if (depth !== 0) continue;
+
+        const closeParen = pos - 1;
+        results.push({
+            keyword: match[1],
+            condition: masked.slice(openParen + 1, closeParen),
+            start,
+            end: closeParen + 1
+        });
+        // Advance past this condition so any subsequent if/while on the same
+        // line is scanned cleanly without re-entering nested parens.
+        headerRegex.lastIndex = closeParen + 1;
+    }
+    return results;
+}
+
+/**
  * Analyze document and return lightweight diagnostics
  * @param {vscode.TextDocument} document
  * @returns {vscode.Diagnostic[]}
@@ -145,21 +260,20 @@ function analyzeDocument(document) {
         }
 
         // CHECK 2: Assignment in condition (= instead of ==)
-        // Skip intentional patterns like: if((x=expr)!=0) or if((x=func())!=NULL)
-        const conditionMatch = codeLine.match(/\b(if|while)\s*\(\s*(.+)\s*\)(?:\s*\{|\s*$)/);
-        if (conditionMatch) {
-            const condition = conditionMatch[2];
-            // Remove string literals before checking for assignment
-            const conditionNoStrings = condition.replace(/"[^"]*"/g, '""').replace(/'[^']*'/g, "''");
+        // Only inspects the balanced (...) condition of each if/while on the
+        // line — never statements after the closing parenthesis. Skips
+        // intentional idioms like `if ((x = func()) != 0)` and `if ((x = func()))`.
+        for (const cond of extractControlConditions(codeLine)) {
+            const conditionTrimmed = cond.condition.trim();
+            if (!conditionTrimmed || isFullyParenthesized(conditionTrimmed)) continue;
             // Has a single = (not ==, !=, <=, >=)
-            const hasAssignment = /[^=!<>]=[^=]/.test(conditionNoStrings);
+            const hasAssignment = /[^=!<>]=[^=]/.test(cond.condition);
             // Has a comparison operator (intentional assignment pattern)
-            const hasComparison = /[=!<>]=|!=|==|<=|>=/.test(conditionNoStrings);
+            const hasComparison = /[=!<>]=/.test(cond.condition);
             // Simple assignment like if(x=5) but NOT if((x=5)!=0)
             if (hasAssignment && !hasComparison) {
-                const condStart = codeLine.indexOf(conditionMatch[0]);
                 const diag = new vscode.Diagnostic(
-                    new vscode.Range(i, condStart, i, condStart + conditionMatch[0].length),
+                    new vscode.Range(i, cond.start, i, cond.end),
                     'Possible assignment in condition (did you mean "==" instead of "="?)',
                     vscode.DiagnosticSeverity.Warning
                 );
@@ -234,13 +348,22 @@ function analyzeDocument(document) {
     return diagnostics;
 }
 
+function clearAllLightweightDiagnostics() {
+    for (const timer of diagnosticTimers.values()) {
+        clearTimeout(timer);
+    }
+    diagnosticTimers.clear();
+    if (_lightweightDiagnostics) {
+        _lightweightDiagnostics.clear();
+    }
+}
+
 /**
  * Update diagnostics for a document (debounced)
  * @param {vscode.TextDocument} document
  */
 function updateDiagnostics(document) {
-    const config = vscode.workspace.getConfiguration('mql_tools');
-    if (!config.Diagnostics?.Lightweight) {
+    if (!isLightweightDiagnosticsEnabled()) {
         const existingTimer = diagnosticTimers.get(document.uri);
         if (existingTimer) {
             clearTimeout(existingTimer);
@@ -252,9 +375,13 @@ function updateDiagnostics(document) {
     const existingTimer = diagnosticTimers.get(document.uri);
     if (existingTimer) clearTimeout(existingTimer);
     const newTimer = setTimeout(() => {
+        diagnosticTimers.delete(document.uri);
+        if (!isLightweightDiagnosticsEnabled()) {
+            getLightweightDiagnostics().delete(document.uri);
+            return;
+        }
         const diagnostics = analyzeDocument(document);
         getLightweightDiagnostics().set(document.uri, diagnostics);
-        diagnosticTimers.delete(document.uri);
     }, DEBOUNCE_DELAY);
     diagnosticTimers.set(document.uri, newTimer);
 }
@@ -301,25 +428,54 @@ function registerLightweightDiagnostics(context) {
             clearDiagnostics(document);
         })
     );
+    if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+        context.subscriptions.push(
+            vscode.workspace.onDidChangeConfiguration((event) => {
+                if (!event.affectsConfiguration('mql_tools.MinimalMode') &&
+                    !event.affectsConfiguration('mql_tools.Diagnostics.Lightweight')) {
+                    return;
+                }
+                if (!isLightweightDiagnosticsEnabled()) {
+                    clearAllLightweightDiagnostics();
+                    return;
+                }
+                (vscode.workspace.textDocuments || []).forEach((document) => {
+                    const ext = document.fileName.toLowerCase();
+                    if (ext.endsWith('.mq4') || ext.endsWith('.mq5') || ext.endsWith('.mqh')) {
+                        updateDiagnostics(document);
+                    }
+                });
+            })
+        );
+    }
     // Dispose the diagnostic collection on extension shutdown. Reset the cached
     // instance too, so a re-activation creates a fresh collection instead of
     // writing into a disposed one.
     context.subscriptions.push({
         dispose: () => {
+            clearAllLightweightDiagnostics();
             if (_lightweightDiagnostics) {
                 _lightweightDiagnostics.dispose();
                 _lightweightDiagnostics = null;
             }
         }
     });
-    vscode.workspace.textDocuments.forEach((document) => {
-        const ext = document.fileName.toLowerCase();
-        if (ext.endsWith('.mq4') || ext.endsWith('.mq5') || ext.endsWith('.mqh')) {
-            updateDiagnostics(document);
-        }
-    });
+    if (isLightweightDiagnosticsEnabled()) {
+        vscode.workspace.textDocuments.forEach((document) => {
+            const ext = document.fileName.toLowerCase();
+            if (ext.endsWith('.mq4') || ext.endsWith('.mq5') || ext.endsWith('.mqh')) {
+                updateDiagnostics(document);
+            }
+        });
+    }
 }
 
 // Export getter function instead of the collection itself
-// analyzeDocument is exported for unit testing.
-module.exports = { registerLightweightDiagnostics, getLightweightDiagnostics, analyzeDocument };
+// Pure helpers are exported for unit testing.
+module.exports = {
+    registerLightweightDiagnostics,
+    getLightweightDiagnostics,
+    analyzeDocument,
+    isLightweightDiagnosticsEnabled,
+    extractControlConditions
+};
