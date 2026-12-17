@@ -243,7 +243,7 @@
                 "mql_tools.MinimalMode": {
                     "type": "boolean",
                     "default": false,
-                    "markdownDescription": "Navigation-only mode (Outline, MQL syntax highlighting, and Go to Definition via `clangd`). Disables all background jobs and extension diagnostics: startup, on-save, and on-type MetaEditor syntax checks, lightweight diagnostics, the on-save unresolved-symbol watcher, automatic `compile_commands.json`/`.clangd` regeneration, and the activation debug-artifact sweep. Manual commands remain available on demand. When `MQL: Create configuration` runs in minimal mode, it also writes `Diagnostics: Suppress: '*'` to `.clangd` so clangd stays silent while keeping Go to Definition working."
+                    "markdownDescription": "Navigation-only mode (Outline, MQL syntax highlighting, and Go to Definition via `clangd`). Disables all background jobs and extension diagnostics: startup, on-save, and on-type MetaEditor syntax checks, lightweight diagnostics, the on-save unresolved-symbol watcher, automatic `compile_commands.json`/`.clangd` regeneration, the activation debug-artifact sweep, the Wine startup check, startup migrations, and the automatic Welcome page popup. Manual commands remain available on demand. When `MQL: Create configuration` runs in minimal mode, it writes `Diagnostics: Suppress: '*'` directly to `.clangd` (bypassing `mql_tools.Clangd.PreserveSuppressions` and replacing any per-code suppressions) so clangd stays silent while keeping Go to Definition working."
                 },
                 "mql_tools.AutoCheck.Enabled": {
                     "type": "boolean",
@@ -319,7 +319,7 @@
                 "mql_tools.Compile.ShowOutputPanel": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Reveal the MQL Output panel when a check or compile starts manually. Background syntax checks (CheckOnSave / AutoCheck) never open the panel; logs are still written and can be viewed manually."
+                    "description": "Reveal the MQL Output panel when a check or compile starts manually. Background syntax checks (CheckOnSave / AutoCheck / CheckOnStartup) never open the panel; logs are still written and can be viewed manually."
                 },
                 "mql_tools.Compile.RunTaskOnSuccess": {
                     "type": "string",
@@ -467,7 +467,7 @@
                 "mql_tools.Clangd.SuppressAllDiagnostics": {
                     "type": "boolean",
                     "default": false,
-                    "markdownDescription": "Write `Diagnostics: Suppress: '*'` into the generated `.clangd` file when `MQL: Create configuration` runs. Silences all clangd errors and warnings while keeping Go to Definition, Hover, and Completion active. Also implied by `mql_tools.MinimalMode`."
+                    "markdownDescription": "Write `Diagnostics: Suppress: '*'` into the generated `.clangd` file when `MQL: Create configuration` runs. Silences all clangd errors and warnings while keeping Go to Definition, Hover, and Completion active. Also implied by `mql_tools.MinimalMode`. **Note:** bypasses `mql_tools.Clangd.PreserveSuppressions` and replaces any custom per-code suppressions in `.clangd` with `'*'`."
                 },
                 "mql_tools.Clangd.PreserveSuppressions": {
                     "type": "string",
