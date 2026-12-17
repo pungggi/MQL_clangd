@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Minimal / navigation-only mode (`mql_tools.MinimalMode`)** (#81): single switch (default `false`) for users who only want Outline, MQL syntax highlighting, and Go to Definition via `clangd`. Disables all background jobs and extension diagnostics immediately (startup/save/typing MetaEditor checks, lightweight diagnostics, on-save unresolved-symbol watcher, automatic `compile_commands.json`/`.clangd` regeneration, activation debug-artifact sweep, Wine startup check, and automatic Welcome page popup) while keeping manual commands available. When `MQL: Create configuration` runs under Minimal Mode — or with the new standalone `mql_tools.Clangd.SuppressAllDiagnostics` setting — it writes `Diagnostics: Suppress: '*'` into `.clangd` so `clangd` emits no squiggles while preserving Go to Definition.
+- **Granular opt-outs for startup checks and unresolved-symbol watcher** (#81): added `mql_tools.CheckOnStartup` (default `false`, replacing the previous unconditional startup MetaEditor syntax check) and `mql_tools.Diagnostics.UnresolvedSymbols` (default `true`).
+
+### Fixes
+
+- **False positive in `mql-lightweight(assignment-in-condition)` on single-line `if`/`while` statements** (#81): condition matching previously used a greedy regex that spanned across the closing parenthesis into statements later on the same line (e.g. `if(cond) Foo(); bar = true; Baz()`). Condition extraction now uses balanced-parenthesis scanning with literal masking, reports only the `if(...)`/`while(...)` clause itself, handles multiple `if`/`while` clauses per line, and honors the documented double-parenthesis opt-out `if ((x = expr))`.
+- **Microsoft C/C++ conflict prevention (`C/C++(1696)` and duplicate `C/C++` Outline entry)** (#81): `MQL: Create configuration` now writes lowercase `"disabled"` (instead of `"Disabled"`) to `C_Cpp.intelliSenseEngine`, matching the current `ms-vscode.cpptools` schema.
+- **Clangd `function_definition_not_allowed` suppression** (#81): added `function_definition_not_allowed` to the default `.clangd` suppression list so parser-recovery cascades on MQL syntax no longer surface as false errors after running `MQL: Create configuration`.
+- **Live cleanup when disabling diagnostics** (#81): turning off `mql_tools.Diagnostics.Lightweight`, `mql_tools.Diagnostics.UnresolvedSymbols`, or enabling `mql_tools.MinimalMode` now clears existing diagnostics, wavy underlines, CodeLenses, and pending timers immediately without requiring a window reload.
+
 ## 1.4.1 (pre-release)
 
 ### Fixes
