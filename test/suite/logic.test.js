@@ -45,7 +45,11 @@ const {
     generateAutoForwardsHeader,
     AUTO_FORWARDS_DIR,
     haveIncludesChanged,
-    includeSnapshotCache
+    includeSnapshotCache,
+    parseClangdSuppressions,
+    shouldSuppressAllClangdDiagnostics,
+    buildClangdConfigContent,
+    CLANGD_BASE_SUPPRESSIONS
 } = require('../../src/createProperties');
 
 // Import Wine helper functions
@@ -1886,7 +1890,8 @@ suite('unresolvedSymbolWatcher — UnresolvedCodeActionProvider', () => {
 
 const {
     UnresolvedCodeLensProvider,
-    unresolvedByDoc
+    unresolvedByDoc,
+    isUnresolvedWatcherEnabled
 } = require('../../src/unresolvedSymbolWatcher');
 
 suite('unresolvedSymbolWatcher — UnresolvedCodeLensProvider', () => {
@@ -1946,5 +1951,118 @@ suite('unresolvedSymbolWatcher — UnresolvedCodeLensProvider', () => {
             assert.strictEqual(lenses.length, 1);
             assert.ok(/cannot resolve any symbol/i.test(lenses[0].command.title));
         } finally { unresolvedByDoc.delete(uri); }
+    });
+});
+
+suite('unresolvedSymbolWatcher — MinimalMode and setting policy (issue #81)', () => {
+    function makeConfig(values) {
+        return {
+            get: (key, fallback) => (key in values ? values[key] : fallback)
+        };
+    }
+
+    test('enabled by default', () => {
+        assert.strictEqual(isUnresolvedWatcherEnabled(makeConfig({})), true);
+    });
+
+    test('disabled when Diagnostics.UnresolvedSymbols is false', () => {
+        assert.strictEqual(
+            isUnresolvedWatcherEnabled(makeConfig({ 'Diagnostics.UnresolvedSymbols': false })),
+            false
+        );
+    });
+
+    test('disabled when MinimalMode is true even if Diagnostics.UnresolvedSymbols is true', () => {
+        assert.strictEqual(
+            isUnresolvedWatcherEnabled(makeConfig({ MinimalMode: true, 'Diagnostics.UnresolvedSymbols': true })),
+            false
+        );
+    });
+});
+
+suite('createProperties — clangd diagnostic suppression and MinimalMode (issue #81)', () => {
+    function makeConfig(values) {
+        return {
+            get: (key, fallback) => (key in values ? values[key] : fallback)
+        };
+    }
+
+    test('CLANGD_BASE_SUPPRESSIONS includes function_definition_not_allowed', () => {
+        assert.ok(CLANGD_BASE_SUPPRESSIONS.includes('function_definition_not_allowed'));
+    });
+
+    test('shouldSuppressAllClangdDiagnostics is true under MinimalMode or Clangd.SuppressAllDiagnostics', () => {
+        assert.strictEqual(shouldSuppressAllClangdDiagnostics(makeConfig({})), false);
+        assert.strictEqual(shouldSuppressAllClangdDiagnostics(makeConfig({ MinimalMode: true })), true);
+        assert.strictEqual(
+            shouldSuppressAllClangdDiagnostics(makeConfig({ 'Clangd.SuppressAllDiagnostics': true })),
+            true
+        );
+    });
+
+    test('buildClangdConfigContent emits Suppress: \'*\' when suppressAll is true', () => {
+        const content = buildClangdConfigContent({ suppressAll: true });
+        assert.ok(content.includes("Diagnostics:\n  Suppress: '*'"));
+        assert.ok(!content.includes('pp_file_not_found'));
+    });
+
+    test('buildClangdConfigContent emits the suppression list when suppressAll is false', () => {
+        const content = buildClangdConfigContent({ suppressAll: false, suppressions: ['pp_file_not_found', 'function_definition_not_allowed'] });
+        assert.ok(content.includes('  Suppress:\n    - pp_file_not_found\n    - function_definition_not_allowed'));
+        assert.ok(!content.includes("Suppress: '*'"));
+    });
+
+    test('parseClangdSuppressions ignores wildcard * entries when switching back from suppressAll', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-clangd-parse-'));
+        try {
+            const scalarFile = path.join(tmpDir, 'scalar.clangd');
+            fs.writeFileSync(scalarFile, "Diagnostics:\n  Suppress: '*'\n", 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(scalarFile), []);
+
+            const listFile = path.join(tmpDir, 'list.clangd');
+            fs.writeFileSync(listFile, "Diagnostics:\n  Suppress:\n    - '*'\n    - custom_diag\n    - \"*\"\n    - *\n", 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(listFile), ['custom_diag']);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('parseClangdSuppressions does not leak CompileFlags.Add entries after scalar Suppress: \'*\' without ClangTidy', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-clangd-parse-'));
+        try {
+            const file = path.join(tmpDir, '.clangd');
+            fs.writeFileSync(file, [
+                'Diagnostics:',
+                "  Suppress: '*'",
+                'CompileFlags:',
+                '  Add:',
+                '    - -Wno-everything',
+                ''
+            ].join('\n'), 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(file), []);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('parseClangdSuppressions strips inline # comments and quotes before wildcard check and exits on non-list lines', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-clangd-parse-'));
+        try {
+            const file = path.join(tmpDir, '.clangd');
+            fs.writeFileSync(file, [
+                'Diagnostics:',
+                '  Suppress:',
+                "    - '*' # silence all",
+                '    - "custom_code" # keep me',
+                '    - plain_code',
+                '  UnusedIncludes: None',
+                '  Add:',
+                '    - -Wno-everything',
+                ''
+            ].join('\n'), 'utf8');
+            assert.deepStrictEqual(await parseClangdSuppressions(file), ['custom_code', 'plain_code']);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     });
 });

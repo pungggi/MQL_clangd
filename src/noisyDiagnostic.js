@@ -247,7 +247,7 @@ function insertSuppressionInner(clangdText, flag) {
                 .split(',')
                 .map((part) => normalizeSuppression(part.trim().replace(/^-+[ \t]+/, '')))
                 .filter(Boolean);
-            if (existing.includes(wanted)) {
+            if (existing.includes('*') || existing.includes(wanted)) {
                 return { text: original, added: false, alreadyPresent: true };
             }
             const rewritten = [
@@ -258,12 +258,14 @@ function insertSuppressionInner(clangdText, flag) {
             return { text: lines.join(eol), added: true, alreadyPresent: false };
         }
 
-        // 2b. Scalar value (`Suppress: pp_file_not_found`): appending a `- item`
-        // below a scalar would fold into one broken value, so convert the
-        // scalar into a block list first and keep it as the first entry.
+        // 2b. Scalar value (`Suppress: pp_file_not_found` or `Suppress: '*'`):
+        // When the wildcard '*' is already set, every diagnostic is already
+        // suppressed — return alreadyPresent so we never rewrite `'*'` into
+        // invalid unquoted YAML (`- *`). Otherwise convert the scalar into a
+        // block list and keep it as the first entry.
         if (inlineValue) {
             const scalar = normalizeSuppression(inlineValue);
-            if (!scalar || scalar === wanted) {
+            if (!scalar || scalar === '*' || scalar === wanted) {
                 return { text: original, added: false, alreadyPresent: true };
             }
             const rewritten = [
@@ -287,7 +289,7 @@ function insertSuppressionInner(clangdText, flag) {
             listItemIndent = itemMatch[1];
             existing.push(normalizeSuppression(itemMatch[2]));
         }
-        if (existing.includes(wanted)) {
+        if (existing.includes('*') || existing.includes(wanted)) {
             return { text: original, added: false, alreadyPresent: true };
         }
         lines.splice(lastItemIdx === -1 ? i + 1 : lastItemIdx + 1, 0, `${listItemIndent}- ${wanted}`);

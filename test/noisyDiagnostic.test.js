@@ -261,6 +261,29 @@ suite('noisyDiagnostic — insertSuppression', () => {
         assert.strictEqual(result.text, content);
     });
 
+    test('treats scalar wildcard Suppress: \'*\' as alreadyPresent and never writes unquoted - *', () => {
+        const content = "Diagnostics:\n  Suppress: '*'\n\nHover:\n  ShowAKA: No\n";
+        const result = insertSuppression(content, 'unknown_type');
+        assert.strictEqual(result.added, false);
+        assert.strictEqual(result.alreadyPresent, true);
+        assert.strictEqual(result.text, content);
+        assert.ok(!result.text.includes('- *'));
+    });
+
+    test('treats flow and block wildcard Suppress entries as alreadyPresent', () => {
+        const flow = "Diagnostics:\n  Suppress: ['*']\n";
+        const flowRes = insertSuppression(flow, 'unknown_type');
+        assert.strictEqual(flowRes.added, false);
+        assert.strictEqual(flowRes.alreadyPresent, true);
+        assert.strictEqual(flowRes.text, flow);
+
+        const block = "Diagnostics:\n  Suppress:\n    - '*'\n";
+        const blockRes = insertSuppression(block, 'unknown_type');
+        assert.strictEqual(blockRes.added, false);
+        assert.strictEqual(blockRes.alreadyPresent, true);
+        assert.strictEqual(blockRes.text, block);
+    });
+
     test('matches the existing child indentation of the Diagnostics block', () => {
         const content = 'Diagnostics:\n    ClangTidy:\n      Remove:\n        - modernize-*\n';
         const result = insertSuppression(content, 'unknown_type');

@@ -10,6 +10,7 @@
 - [Smart Compile Targets for Header Files](#smart-compile-targets-for-header-files)
 - [IntelliSense & Semantic Support](#intellisense--semantic-support)
 - [Quick Setup Guide](#quick-setup-guide)
+- [Minimal / Navigation-Only Mode](#minimal--navigation-only-mode)
 - [Important Notes](#important-notes)
 - [MetaEditor on macOS / Linux (Wine)](#metaeditor-on-macos--linux-wine)
 - [Compile Through MetaEditor (Reload EAs on Charts)](#compile-through-metaeditor-reload-eas-on-charts)
@@ -124,6 +125,61 @@ New-Item -ItemType Junction -Path 'C:\Users\<you>\source\MQL5' -Target 'C:\Users
 ```
 
 This creates a zero-cost pointer — no duplication, files exist only once. You can now open `C:\Users\<you>\source\MQL5` in VS Code directly.
+
+---
+
+### Minimal / Navigation-Only Mode
+
+If you only want **Outline**, **MQL syntax highlighting**, and **Go to Definition (`Ctrl + LMB`)** — with no background MetaEditor syntax checks, no lightweight or unresolved-symbol diagnostics, and no clangd error squiggles — enable **Minimal Mode**:
+
+```jsonc
+// settings.json
+{
+  "mql_tools.MinimalMode": true
+}
+```
+
+What `mql_tools.MinimalMode` turns off:
+
+- All background MetaEditor syntax checks (startup, on-save, and on-type)
+- Lightweight live diagnostics (`mql-lightweight`) and the on-save unresolved-symbol watcher (`mql-clangd-unresolved`)
+- Automatic `compile_commands.json` / `.clangd` regeneration on `.mqh` / `#include` changes
+- Activation debug-artifact sweep, Wine startup check, startup migrations, and automatic Welcome page popup
+
+Manual commands (such as `MQL: Create configuration` and `MQL: Compile MQL file`) stay available on demand.
+
+**Silencing clangd and Microsoft C/C++ diagnostics while keeping Go to Definition:**
+
+1. Run **`MQL: Create configuration`** once after enabling `mql_tools.MinimalMode` (or `mql_tools.Clangd.SuppressAllDiagnostics`). This:
+   - Generates `compile_commands.json` so `clangd` Go to Definition (`Ctrl + LMB`) works.
+   - Writes `Diagnostics: Suppress: '*'` directly to `.clangd` so `clangd` reports zero errors/warnings while keeping AST navigation active. *(Note: this bypasses `mql_tools.Clangd.PreserveSuppressions` and replaces any custom per-code suppressions in `.clangd` with `'*'`.)*
+   - Sets `"C_Cpp.intelliSenseEngine": "disabled"` in `.vscode/settings.json` (matching the current `ms-vscode.cpptools` schema) to turn off Microsoft **C/C++** IntelliSense errors such as `C/C++(1696)`. Run **`Developer: Reload Window`** if Microsoft C/C++ diagnostics or symbols stay cached; for the guaranteed way to eliminate both `C/C++(1696)` and the duplicate `C/C++` Outline entry, disable the Microsoft **C/C++** extension for your MQL workspace (*Extensions → C/C++ → Disable (Workspace)*).
+2. If you edit standalone MQL files outside a workspace folder, disable the Microsoft C/C++ extension (or set `"C_Cpp.intelliSenseEngine": "disabled"` in User `settings.json` and reload the window). To silence `clangd` globally **only for MQL files** without affecting other C/C++ projects on your machine, add an `If: PathMatch:` block to your global `clangd` user config (`%LOCALAPPDATA%\clangd\config.yaml` on Windows, `~/Library/Preferences/clangd/config.yaml` on macOS, or `~/.config/clangd/config.yaml` on Linux):
+
+   ```yaml
+   If:
+     PathMatch: .*\.[mM][qQ][45hH]$
+   Diagnostics:
+     Suppress: '*'
+   ```
+
+**Granular controls (outside Minimal Mode):**
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `mql_tools.CheckOnStartup` | `false` | Run one MetaEditor syntax check on VS Code window startup when an MQL file is active or opened. |
+| `mql_tools.CheckOnSave` | `true` | Run a MetaEditor syntax check when saving an MQL file. |
+| `mql_tools.AutoCheck.Enabled` | `false` | Run a debounced MetaEditor syntax check while typing. |
+| `mql_tools.Diagnostics.Lightweight` | `true` | Enable instant built-in MQL diagnostics (`mql-lightweight`). |
+| `mql_tools.Diagnostics.UnresolvedSymbols` | `true` | Enable the on-save unresolved-symbol watcher (`mql-clangd-unresolved`). |
+| `mql_tools.Clangd.SuppressAllDiagnostics` | `false` | Write `Diagnostics: Suppress: '*'` into `.clangd` on `MQL: Create configuration` (bypasses `PreserveSuppressions`). |
+
+**About multiple Outline providers (`C/C++`, `clangd`, `MQL Clangd`):**
+
+Because `.mq4`/`.mq5`/`.mqh` files use the `cpp` language mode so `clangd` can provide `Ctrl + LMB` Go to Definition, every active `cpp` symbol provider appears in VS Code's built-in Explorer **Outline** view:
+
+- The most reliable way to remove `C/C++` is to disable the Microsoft **C/C++** extension for your MQL workspace (*Extensions → C/C++ → Disable (Workspace)*). Alternatively, set `"C_Cpp.intelliSenseEngine": "disabled"` and run **`Developer: Reload Window`**.
+- VS Code has no setting or extension API to pick a default `DocumentSymbolProvider` or hide `clangd`'s outline entries while `clangd` remains active for Go to Definition. Keeping `clangd` collapsed in the Outline panel and using the **MQL Clangd** node is currently the only way to keep both MQL Clangd's grouped outline and `clangd` Go to Definition.
 
 ---
 

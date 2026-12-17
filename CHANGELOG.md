@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Minimal / navigation-only mode (`mql_tools.MinimalMode`)** (#81): single switch (default `false`) for users who only want Outline, MQL syntax highlighting, and Go to Definition via `clangd`. Disables all background jobs and extension diagnostics immediately (startup/save/typing MetaEditor checks, lightweight diagnostics, on-save unresolved-symbol watcher, automatic `compile_commands.json`/`.clangd` regeneration, activation debug-artifact sweep, Wine startup check, startup migrations, and automatic Welcome page popup) while keeping manual commands available. When `MQL: Create configuration` runs under Minimal Mode — or with the new standalone `mql_tools.Clangd.SuppressAllDiagnostics` setting — it writes `Diagnostics: Suppress: '*'` into `.clangd` (bypassing `PreserveSuppressions`) so `clangd` emits no squiggles while preserving Go to Definition.
+- **Granular opt-outs for startup checks and unresolved-symbol watcher** (#81): added `mql_tools.CheckOnStartup` (default `false`) and `mql_tools.Diagnostics.UnresolvedSymbols` (default `true`).
+
+### Changed
+
+- **Startup MetaEditor syntax check is now opt-in (`mql_tools.CheckOnStartup`, default `false`)** (#81): previously the extension ran one unconditional MetaEditor syntax check on VS Code window startup when an MQL file was open or activated, even with `CheckOnSave` and `AutoCheck` off. Existing users who want a startup check before their first save can opt back in by setting `"mql_tools.CheckOnStartup": true`.
+
+### Fixes
+
+- **False positive in `mql-lightweight(assignment-in-condition)` on single-line `if`/`while` statements** (#81): condition matching previously used a greedy regex that spanned across the closing parenthesis into statements later on the same line (e.g. `if(cond) Foo(); bar = true; Baz()`). Condition extraction now uses balanced-parenthesis scanning with literal masking, reports only the `if(...)`/`while(...)` clause itself, handles multiple `if`/`while` clauses per line, honors the documented double-parenthesis opt-out `if ((x = expr))`, and recognizes standalone `<`/`>` comparisons (such as `if ((handle = FileOpen(...)) > 0)`).
+- **Microsoft C/C++ setting schema alignment** (#81): `MQL: Create configuration` now writes lowercase `"disabled"` (instead of `"Disabled"`) to `C_Cpp.intelliSenseEngine`, matching the current `ms-vscode.cpptools` schema and avoiding Settings validation mismatches.
+- **Clangd `function_definition_not_allowed` suppression and wildcard handling** (#81): added `function_definition_not_allowed` to the default `.clangd` suppression list, fixed `parseClangdSuppressions` so scalar `Suppress: '*'` and wildcard entries with inline comments cannot leak into merged suppression lists, and made `MQL: Report Noisy Diagnostic` treat wildcard `'*'` as already suppressed instead of rewriting invalid unquoted `- *` YAML.
+- **Live cleanup when disabling diagnostics** (#81): turning off `mql_tools.Diagnostics.Lightweight`, `mql_tools.Diagnostics.UnresolvedSymbols`, or enabling `mql_tools.MinimalMode` now clears existing diagnostics, wavy underlines, CodeLenses, and pending timers immediately — and prevents in-flight background MetaEditor checks from repopulating Problems after `MinimalMode` is enabled.
+
 ## 1.4.1 (pre-release)
 
 ### Fixes
