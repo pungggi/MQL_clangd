@@ -19,6 +19,22 @@ const DIAG_SOURCE = 'mql-clangd-unresolved';
 const ALLOWLIST_TTL_MS = 10_000;
 const PROBE_CONCURRENCY = 8;
 
+/**
+ * Determine whether the on-save unresolved-symbol watcher is enabled.
+ * Disabled when MinimalMode is active or Diagnostics.UnresolvedSymbols is false.
+ * @param {object} [config]
+ * @returns {boolean}
+ */
+function isUnresolvedWatcherEnabled(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (typeof cfg.get === 'function') {
+        if (cfg.get('MinimalMode', false) === true) return false;
+        return cfg.get('Diagnostics.UnresolvedSymbols', true) !== false;
+    }
+    if (cfg.MinimalMode) return false;
+    return cfg.Diagnostics?.UnresolvedSymbols !== false;
+}
+
 const KEYWORDS = new Set([
     'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default',
     'return', 'break', 'continue', 'goto', 'sizeof', 'typeof',
@@ -278,6 +294,23 @@ const inFlight = new Map();
 const unresolvedByDoc = new Map();
 const codeLensEmitter = { fire: () => { /* set in activate() */ } };
 
+function clearAllState() {
+    for (const token of inFlight.values()) {
+        token.canceled = true;
+    }
+    inFlight.clear();
+    if (diagnosticCollection) {
+        diagnosticCollection.clear();
+    }
+    unresolvedByDoc.clear();
+    if (decorationType && Array.isArray(vscode.window.visibleTextEditors)) {
+        for (const ed of vscode.window.visibleTextEditors) {
+            ed.setDecorations(decorationType, []);
+        }
+    }
+    codeLensEmitter.fire();
+}
+
 function activate(context, getIncludeDir) {
     // Defensive: reset module-scoped state on re-entry (Reload Window keeps the
     // module cache alive but creates a fresh ExtensionContext).
@@ -294,10 +327,24 @@ function activate(context, getIncludeDir) {
 
     context.subscriptions.push(
         vscode.workspace.onDidSaveTextDocument((doc) => {
-            if (!isMqlDoc(doc)) return;
+            if (!isMqlDoc(doc) || !isUnresolvedWatcherEnabled()) return;
             scheduleScan(doc, getIncludeDir);
         })
     );
+
+    if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+        context.subscriptions.push(
+            vscode.workspace.onDidChangeConfiguration((event) => {
+                if (!event.affectsConfiguration('mql_tools.MinimalMode') &&
+                    !event.affectsConfiguration('mql_tools.Diagnostics.UnresolvedSymbols')) {
+                    return;
+                }
+                if (!isUnresolvedWatcherEnabled()) {
+                    clearAllState();
+                }
+            })
+        );
+    }
 
     context.subscriptions.push(
         vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -348,8 +395,9 @@ function scheduleScan(doc, getIncludeDir) {
 }
 
 async function runScan(doc, token, getIncludeDir) {
+    if (!isUnresolvedWatcherEnabled()) return;
     const sites = scanCallSites(doc);
-    if (token.canceled) return;
+    if (token.canceled || !isUnresolvedWatcherEnabled()) return;
 
     const localSymbols = collectLocalNames(doc);
     const includeDir = typeof getIncludeDir === 'function' ? getIncludeDir(doc) : null;
@@ -362,7 +410,7 @@ async function runScan(doc, token, getIncludeDir) {
     // failure, etc.) — emit a file-level diagnostic so the user sees a
     // lightbulb anywhere in the file, not only at unresolved call sites.
     const canary = await probeCanary(doc, token);
-    if (token.canceled) return;
+    if (token.canceled || !isUnresolvedWatcherEnabled()) return;
     if (canary && canary.dark) {
         const range = new vscode.Range(0, 0, 0, 0);
         const diag = new vscode.Diagnostic(
@@ -426,7 +474,7 @@ async function runScan(doc, token, getIncludeDir) {
         }
     }
 
-    if (token.canceled) return;
+    if (token.canceled || !isUnresolvedWatcherEnabled()) return;
     diagnosticCollection.set(doc.uri, diagnostics);
     for (const ed of vscode.window.visibleTextEditors) {
         if (ed.document.uri.toString() === doc.uri.toString()) {
@@ -601,6 +649,8 @@ class UnresolvedCodeActionProvider {
 
 module.exports = {
     activate,
+    isUnresolvedWatcherEnabled,
+    clearAllState,
     scanCallSites,
     findCallSiteOffsets,
     collectLocalNames,

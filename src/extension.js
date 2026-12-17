@@ -948,6 +948,46 @@ async function compilePath(rt, pathToCompile, _context) {
 }
 
 
+function isMinimalMode(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (typeof cfg.get === 'function') {
+        return cfg.get('MinimalMode', false) === true;
+    }
+    return Boolean(cfg.MinimalMode);
+}
+
+function shouldRunStartupCheck(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (isMinimalMode(cfg)) return false;
+    if (typeof cfg.get === 'function') {
+        return cfg.get('CheckOnStartup', false) === true;
+    }
+    return Boolean(cfg.CheckOnStartup);
+}
+
+function shouldRunCheckOnSave(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (isMinimalMode(cfg)) return false;
+    if (typeof cfg.get === 'function') {
+        return cfg.get('CheckOnSave', true) === true;
+    }
+    return cfg.CheckOnSave !== false;
+}
+
+function shouldRunAutoCheck(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    if (isMinimalMode(cfg)) return false;
+    if (typeof cfg.get === 'function') {
+        return cfg.get('AutoCheck.Enabled', false) === true;
+    }
+    return Boolean(cfg.AutoCheck && cfg.AutoCheck.Enabled);
+}
+
+function shouldAutoRegenerateProperties(config) {
+    const cfg = config || vscode.workspace.getConfiguration('mql_tools');
+    return !isMinimalMode(cfg);
+}
+
 function shouldFocusProblemsPanel(hasErrors, options = {}) {
     return Boolean(hasErrors) && !options.background;
 }
@@ -1592,23 +1632,31 @@ function activate(context) {
     // Route all module logging into the visible MQL output channel.
     mqlLogger.initLogger(outputChannel);
 
+    const initialConfig = vscode.workspace.getConfiguration('mql_tools');
+    const minimalAtStartup = isMinimalMode(initialConfig);
+
     // Sweep leftover *.mql_dbg_build.* artifacts from aborted debug sessions.
     // Fire-and-forget: the sweep is best-effort and must never block or fail
     // activation (see src/tempSweep.js). The promise is kept so a debug launch
     // can wait for the walk to finish before it starts writing its own
     // *.mql_dbg_build.* artifacts (otherwise the sweep could delete the files
-    // of the very session that just started).
-    dbgBuildSweepPromise = sweepDbgBuildArtifacts((vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath))
-        .then(results => {
-            const removed = results.reduce((sum, r) => sum + r.removed.length, 0);
-            if (removed > 0) {
-                outputChannel.appendLine(`[Info] Removed ${removed} leftover debug-build artifact(s) from aborted debug sessions`);
-            }
-        })
-        .catch(() => { });
+    // of the very session that just started). Skipped in MinimalMode so
+    // activation does not walk the workspace tree.
+    dbgBuildSweepPromise = minimalAtStartup
+        ? null
+        : sweepDbgBuildArtifacts((vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath))
+            .then(results => {
+                const removed = results.reduce((sum, r) => sum + r.removed.length, 0);
+                if (removed > 0) {
+                    outputChannel.appendLine(`[Info] Removed ${removed} leftover debug-build artifact(s) from aborted debug sessions`);
+                }
+            })
+            .catch(() => { });
 
-    // Show Startup Page PoC
-    showStartupPage(context);
+    // Show Startup Page PoC (skipped on auto-open in MinimalMode; manual command still works)
+    if (!minimalAtStartup) {
+        showStartupPage(context);
+    }
 
 
     // Debug watch annotation CodeLens
@@ -1641,9 +1689,9 @@ function activate(context) {
     // Initialize Wine helper with output channel for logging
     setWineOutputChannel(outputChannel);
 
-    // Validate Wine configuration if enabled
+    // Validate Wine configuration if enabled (skipped in MinimalMode)
     const config = vscode.workspace.getConfiguration('mql_tools');
-    if (isWineEnabled(config)) {
+    if (!minimalAtStartup && isWineEnabled(config)) {
         const wineBinary = getWineBinary(config);
         const winePrefix = getWinePrefix(config);
 
@@ -1682,52 +1730,55 @@ function activate(context) {
     // workspace-folder change or after a 2 s cap, whichever comes first, and
     // cleans up both triggers afterwards (the old fixed sleep(2000) always
     // blocked the full two seconds and left no dispose path).
-    let migrationCheckDone = false;
-    const runMigrationCheck = async () => {
-        if (migrationCheckDone) return;
-        migrationCheckDone = true;
-        try {
-            if (previousVersion !== currentVersion) {
-                if (currentVersion === '1.0.0' || currentVersion === '1.0.1' || currentVersion === '1.0.2') {
-                    regenerateProperties().catch((err) => {
-                        outputChannel.appendLine(`[Error] Migration CreateProperties failed: ${err.message}`);
-                    });
-                }
+    if (!minimalAtStartup) {
+        let migrationCheckDone = false;
+        const runMigrationCheck = async () => {
+            if (migrationCheckDone) return;
+            if (isMinimalMode()) return;
+            migrationCheckDone = true;
+            try {
+                if (previousVersion !== currentVersion) {
+                    if (currentVersion === '1.0.0' || currentVersion === '1.0.1' || currentVersion === '1.0.2') {
+                        regenerateProperties().catch((err) => {
+                            outputChannel.appendLine(`[Error] Migration CreateProperties failed: ${err.message}`);
+                        });
+                    }
 
-                // v1.1.35+: Remove duplicate -c from .clangd CompileFlags.Add.
-                // The flag is already in compile_commands.json entries and caused
-                // double -c with -x c++-header for inferred header commands.
-                try {
-                    for (const wf of (vscode.workspace.workspaceFolders || [])) {
-                        const clangdPath = pathModule.join(wf.uri.fsPath, '.clangd');
-                        if (fs.existsSync(clangdPath)) {
-                            const content = await fs.promises.readFile(clangdPath, 'utf8');
-                            if (content.includes('    - -c\n')) {
-                                let patched = content.replace(/^ {4}# Compile only[^\n]*\n {4}- -c\n/m, '');
-                                if (patched === content) {
-                                    // Comment was missing or edited — remove bare flag line
-                                    patched = content.replace(/^ {4}- -c\n/m, '');
-                                }
-                                if (patched !== content) {
-                                    await fs.promises.writeFile(clangdPath, patched, 'utf8');
-                                    mqlLogger.info('MQL Tools: Migrated .clangd — removed duplicate -c flag');
+                    // v1.1.35+: Remove duplicate -c from .clangd CompileFlags.Add.
+                    // The flag is already in compile_commands.json entries and caused
+                    // double -c with -x c++-header for inferred header commands.
+                    try {
+                        for (const wf of (vscode.workspace.workspaceFolders || [])) {
+                            const clangdPath = pathModule.join(wf.uri.fsPath, '.clangd');
+                            if (fs.existsSync(clangdPath)) {
+                                const content = await fs.promises.readFile(clangdPath, 'utf8');
+                                if (content.includes('    - -c\n')) {
+                                    let patched = content.replace(/^ {4}# Compile only[^\n]*\n {4}- -c\n/m, '');
+                                    if (patched === content) {
+                                        // Comment was missing or edited — remove bare flag line
+                                        patched = content.replace(/^ {4}- -c\n/m, '');
+                                    }
+                                    if (patched !== content) {
+                                        await fs.promises.writeFile(clangdPath, patched, 'utf8');
+                                        mqlLogger.info('MQL Tools: Migrated .clangd — removed duplicate -c flag');
+                                    }
                                 }
                             }
                         }
+                    } catch (err) {
+                        mqlLogger.error('MQL Tools: .clangd migration failed', err);
                     }
-                } catch (err) {
-                    mqlLogger.error('MQL Tools: .clangd migration failed', err);
-                }
 
-                context.globalState.update('mql-tools.version', currentVersion);
+                    context.globalState.update('mql-tools.version', currentVersion);
+                }
+            } catch (err) {
+                mqlLogger.error('MQL Tools: migration check failed', err);
             }
-        } catch (err) {
-            mqlLogger.error('MQL Tools: migration check failed', err);
-        }
-    };
-    const migrationFolderSub = vscode.workspace.onDidChangeWorkspaceFolders(() => runMigrationCheck());
-    const migrationTimer = setTimeout(() => runMigrationCheck(), 2000);
-    context.subscriptions.push(migrationFolderSub, { dispose: () => clearTimeout(migrationTimer) });
+        };
+        const migrationFolderSub = vscode.workspace.onDidChangeWorkspaceFolders(() => runMigrationCheck());
+        const migrationTimer = setTimeout(() => runMigrationCheck(), 2000);
+        context.subscriptions.push(migrationFolderSub, { dispose: () => clearTimeout(migrationTimer) });
+    }
 
     context.subscriptions.push(vscode.commands.registerCommand('mql_tools.showStartupPage', () => showStartupPage(context, true)));
     context.subscriptions.push(vscode.commands.registerCommand('mql_tools.checkFile', () => Compile(COMPILE_MODE_CHECK, context)));
@@ -2127,7 +2178,7 @@ function activate(context) {
     // Debounced auto-check on text change
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
         const config = vscode.workspace.getConfiguration('mql_tools');
-        if (!config.AutoCheck.Enabled) return;
+        if (!shouldRunAutoCheck(config)) return;
 
         const ext = pathModule.extname(event.document.fileName).toLowerCase();
         if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
@@ -2155,6 +2206,8 @@ function activate(context) {
         const delay = config.AutoCheck.Delay || 3000;
         const editedUri = docUri; // the document the user typed in
         autoCheckTimer = setTimeout(async () => {
+            autoCheckTimer = null;
+            if (!shouldRunAutoCheck()) return;
             isAutoCheckRunning = true;
 
             try {
@@ -2193,7 +2246,7 @@ function activate(context) {
         if (internalSaveDepth > 0) return;
 
         const config = vscode.workspace.getConfiguration('mql_tools');
-        if (!config.CheckOnSave) return;
+        if (!shouldRunCheckOnSave(config)) return;
 
         const ext = pathModule.extname(document.fileName).toLowerCase();
         if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
@@ -2215,49 +2268,50 @@ function activate(context) {
         }
     }));
 
-    // Auto-compile once when the workspace finishes loading. Fires when an MQL
-    // document first becomes active (immediate) or at a 3 s cap for the case
-    // where an MQL editor is already restored, whichever comes first. Both
-    // triggers are disposed after the single run; the old fixed sleep(3000)
-    // always waited three seconds and left its timer undisposed.
-    let startupCheckDone = false;
-    const attemptStartupCheck = async () => {
-        if (isAutoCheckRunning) return;
+    // Optional startup syntax check (opt-in via mql_tools.CheckOnStartup, always
+    // skipped in MinimalMode). Fires once when an MQL document first becomes
+    // active or at a 3 s cap for an already-restored MQL editor, whichever comes
+    // first, and disposes both triggers afterwards.
+    if (shouldRunStartupCheck(initialConfig)) {
+        let startupCheckDone = false;
+        const attemptStartupCheck = async () => {
+            if (isAutoCheckRunning || !shouldRunStartupCheck()) return;
 
-        const editor = vscode.window.activeTextEditor;
-        if (!editor) return;
-        const ext = pathModule.extname(editor.document.fileName).toLowerCase();
-        if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) return;
+            const ext = pathModule.extname(editor.document.fileName).toLowerCase();
+            if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
 
-        isAutoCheckRunning = true;
-        try {
-            await Compile(COMPILE_MODE_CHECK, context, { background: true }); // Syntax check on startup
-        } catch (err) {
-            mqlLogger.error('MQL Tools: startup check failed', err);
-        } finally {
-            isAutoCheckRunning = false;
-        }
-    };
-    const finishStartupCheck = () => {
-        startupCheckDone = true;
-        startupFolderSub.dispose();
-        if (startupCheckTimer) clearTimeout(startupCheckTimer);
-    };
-    const startupFolderSub = vscode.window.onDidChangeActiveTextEditor(async () => {
-        if (startupCheckDone) return;
-        const editor = vscode.window.activeTextEditor;
-        if (!editor) return;
-        const ext = pathModule.extname(editor.document.fileName).toLowerCase();
-        if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
-        finishStartupCheck();
-        await attemptStartupCheck();
-    });
-    const startupCheckTimer = setTimeout(async () => {
-        if (startupCheckDone) return;
-        finishStartupCheck();
-        await attemptStartupCheck();
-    }, 3000);
-    context.subscriptions.push(startupFolderSub, { dispose: () => clearTimeout(startupCheckTimer) });
+            isAutoCheckRunning = true;
+            try {
+                await Compile(COMPILE_MODE_CHECK, context, { background: true }); // Syntax check on startup
+            } catch (err) {
+                mqlLogger.error('MQL Tools: startup check failed', err);
+            } finally {
+                isAutoCheckRunning = false;
+            }
+        };
+        const finishStartupCheck = () => {
+            startupCheckDone = true;
+            startupFolderSub.dispose();
+            if (startupCheckTimer) clearTimeout(startupCheckTimer);
+        };
+        const startupFolderSub = vscode.window.onDidChangeActiveTextEditor(async () => {
+            if (startupCheckDone) return;
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) return;
+            const ext = pathModule.extname(editor.document.fileName).toLowerCase();
+            if (!['.mq4', '.mq5', '.mqh'].includes(ext)) return;
+            finishStartupCheck();
+            await attemptStartupCheck();
+        });
+        const startupCheckTimer = setTimeout(async () => {
+            if (startupCheckDone) return;
+            finishStartupCheck();
+            await attemptStartupCheck();
+        }, 3000);
+        context.subscriptions.push(startupFolderSub, { dispose: () => clearTimeout(startupCheckTimer) });
+    }
 
     // Watch for file changes to invalidate reverse index cache
     const fileWatcher = vscode.workspace.createFileSystemWatcher('**/*.{mq4,mq5,mqh}');
@@ -2306,11 +2360,13 @@ function activate(context) {
 
     const debouncedStructuralChange = (uri) => {
         debouncedMarkDirty(uri); // still invalidate the reverse index
+        if (!shouldAutoRegenerateProperties()) return;
         const ext = pathModule.extname(uri.fsPath).toLowerCase();
         if (ext === '.mqh') {
             if (mqhStructuralTimer) clearTimeout(mqhStructuralTimer);
             mqhStructuralTimer = setTimeout(() => {
                 mqhStructuralTimer = null;
+                if (!shouldAutoRegenerateProperties()) return;
                 regenerateProperties().catch(err => {
                     mqlLogger.error('MQL Tools: Failed to auto-regenerate after .mqh change', err);
                 });
@@ -2325,6 +2381,7 @@ function activate(context) {
     // Auto-regenerate when #include directives change in MQL source files
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (document) => {
         if (internalSaveDepth > 0) return;
+        if (!shouldAutoRegenerateProperties()) return;
         const ext = pathModule.extname(document.fileName).toLowerCase();
         if (ext !== '.mq4' && ext !== '.mq5' && ext !== '.mqh') return;
 
@@ -2336,6 +2393,26 @@ function activate(context) {
             mqlLogger.error('MQL Tools: Failed to auto-regenerate compile_commands.json', err);
         }
     }));
+
+    // React immediately when MinimalMode is toggled on: cancel pending
+    // background timers and clear existing MetaEditor diagnostics.
+    if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+        context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+            if (!event.affectsConfiguration('mql_tools.MinimalMode')) return;
+            if (!isMinimalMode()) return;
+            if (autoCheckTimer) {
+                clearTimeout(autoCheckTimer);
+                autoCheckTimer = null;
+            }
+            if (mqhStructuralTimer) {
+                clearTimeout(mqhStructuralTimer);
+                mqhStructuralTimer = null;
+            }
+            if (diagnosticCollection) {
+                diagnosticCollection.clear();
+            }
+        }));
+    }
 
 }
 
@@ -2376,6 +2453,11 @@ module.exports = {
     buildCompileProgressTitle,
     buildMetaEditorCmd,
     normalizeSpecialLiteralSpacing,
+    isMinimalMode,
+    shouldRunStartupCheck,
+    shouldRunCheckOnSave,
+    shouldRunAutoCheck,
+    shouldAutoRegenerateProperties,
     shouldFocusProblemsPanel,
     shouldShowOutputPanel,
     shouldRunCompileSuccessAction,

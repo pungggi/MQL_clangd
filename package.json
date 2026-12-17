@@ -240,10 +240,15 @@
                     "default": true,
                     "description": "%mql_tools.configuration.ShowButtonCompileAndOpenTerminal.description%"
                 },
+                "mql_tools.MinimalMode": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Navigation-only mode (Outline, MQL syntax highlighting, and Go to Definition via `clangd`). Disables all background jobs and extension diagnostics: startup, on-save, and on-type MetaEditor syntax checks, lightweight diagnostics, the on-save unresolved-symbol watcher, automatic `compile_commands.json`/`.clangd` regeneration, and the activation debug-artifact sweep. Manual commands remain available on demand. When `MQL: Create configuration` runs in minimal mode, it also writes `Diagnostics: Suppress: '*'` to `.clangd` so clangd stays silent while keeping Go to Definition working."
+                },
                 "mql_tools.AutoCheck.Enabled": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Automatically run syntax check after you stop typing (debounced)."
+                    "description": "Automatically run syntax check after you stop typing (debounced). Ignored when Minimal Mode is enabled."
                 },
                 "mql_tools.AutoCheck.Delay": {
                     "type": "number",
@@ -255,12 +260,22 @@
                 "mql_tools.CheckOnSave": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Automatically run syntax check when an MQL file is saved."
+                    "description": "Automatically run syntax check when an MQL file is saved. Ignored when Minimal Mode is enabled."
+                },
+                "mql_tools.CheckOnStartup": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Automatically run a MetaEditor syntax check once when an MQL file is first opened on startup. Ignored when Minimal Mode is enabled."
                 },
                 "mql_tools.Diagnostics.Lightweight": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Enable lightweight live diagnostics for common MQL errors (no MetaEditor required). Provides instant feedback while typing."
+                    "description": "Enable lightweight live diagnostics for common MQL errors (no MetaEditor required). Provides instant feedback while typing. Ignored when Minimal Mode is enabled."
+                },
+                "mql_tools.Diagnostics.UnresolvedSymbols": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Run the on-save unresolved-symbol watcher (wavy underlines, Hint diagnostics, and fix CodeLenses when clangd cannot resolve a call). Ignored when Minimal Mode is enabled."
                 },
                 "mql_tools.Outline.SortGroupChildren": {
                     "type": "boolean",
@@ -448,6 +463,11 @@
                     "type": "boolean",
                     "default": true,
                     "markdownDescription": "Mirror the MetaQuotes include directory as UTF-8 so clangd can index UTF-16-encoded library headers (e.g. `Generic/`, `Expert/`). The mirror lives under `%LOCALAPPDATA%/mql-clangd/mirror` (or `~/.cache/mql-clangd/mirror`) and is refreshed incrementally when `MQL: Create configuration` runs. Disable to use the original include paths directly."
+                },
+                "mql_tools.Clangd.SuppressAllDiagnostics": {
+                    "type": "boolean",
+                    "default": false,
+                    "markdownDescription": "Write `Diagnostics: Suppress: '*'` into the generated `.clangd` file when `MQL: Create configuration` runs. Silences all clangd errors and warnings while keeping Go to Definition, Hover, and Completion active. Also implied by `mql_tools.MinimalMode`."
                 },
                 "mql_tools.Clangd.PreserveSuppressions": {
                     "type": "string",

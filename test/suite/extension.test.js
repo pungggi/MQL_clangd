@@ -13,13 +13,18 @@ const {
     buildCompileProgressTitle,
     buildMetaEditorCmd,
     normalizeSpecialLiteralSpacing,
+    isMinimalMode,
+    shouldRunStartupCheck,
+    shouldRunCheckOnSave,
+    shouldRunAutoCheck,
+    shouldAutoRegenerateProperties,
     shouldFocusProblemsPanel,
     shouldShowOutputPanel,
     shouldRunCompileSuccessAction,
     runCompileSuccessAction,
     resolveHeaderCompilePlan
 } = extension;
-const { normalizePath, generatePortableSwitch, safeConfigUpdate } = require('../../src/createProperties');
+const { normalizePath, generatePortableSwitch, safeConfigUpdate, Cpp_prop } = require('../../src/createProperties');
 
 suite('Core Logic Unit Tests (Independent)', () => {
 
@@ -168,6 +173,47 @@ suite('Output panel reveal helper tests', () => {
 
     test('returns false for background checks even when the setting is disabled', () => {
         assert.strictEqual(shouldShowOutputPanel({ background: true }, false), false);
+    });
+});
+
+suite('MinimalMode and background job policy helpers (issue #81)', () => {
+    function makeConfig(values) {
+        return {
+            get: (key, fallback) => (key in values ? values[key] : fallback)
+        };
+    }
+
+    test('defaults: MinimalMode off, CheckOnStartup off, CheckOnSave on, AutoCheck off, auto-regen on', () => {
+        const cfg = makeConfig({});
+        assert.strictEqual(isMinimalMode(cfg), false);
+        assert.strictEqual(shouldRunStartupCheck(cfg), false);
+        assert.strictEqual(shouldRunCheckOnSave(cfg), true);
+        assert.strictEqual(shouldRunAutoCheck(cfg), false);
+        assert.strictEqual(shouldAutoRegenerateProperties(cfg), true);
+    });
+
+    test('CheckOnStartup runs only when explicitly opted in', () => {
+        assert.strictEqual(shouldRunStartupCheck(makeConfig({ CheckOnStartup: true })), true);
+        assert.strictEqual(shouldRunStartupCheck(makeConfig({ CheckOnStartup: false })), false);
+    });
+
+    test('MinimalMode disables every background job even when individual flags are enabled', () => {
+        const cfg = makeConfig({
+            MinimalMode: true,
+            CheckOnStartup: true,
+            CheckOnSave: true,
+            'AutoCheck.Enabled': true
+        });
+        assert.strictEqual(isMinimalMode(cfg), true);
+        assert.strictEqual(shouldRunStartupCheck(cfg), false);
+        assert.strictEqual(shouldRunCheckOnSave(cfg), false);
+        assert.strictEqual(shouldRunAutoCheck(cfg), false);
+        assert.strictEqual(shouldAutoRegenerateProperties(cfg), false);
+    });
+
+    test('individual flags still work independently when MinimalMode is false', () => {
+        assert.strictEqual(shouldRunCheckOnSave(makeConfig({ CheckOnSave: false })), false);
+        assert.strictEqual(shouldRunAutoCheck(makeConfig({ 'AutoCheck.Enabled': true })), true);
     });
 });
 
@@ -409,6 +455,29 @@ suite('safeConfigUpdate Tests (Issue #21)', () => {
 
         await safeConfigUpdate('existing.setting', 'value', ConfigurationTarget.Workspace, false);
         assert.strictEqual(updateCalled, true, 'update() should be called when setting is registered');
+    });
+
+    test('Cpp_prop writes lowercase "disabled" for C_Cpp.intelliSenseEngine (issue #81)', () => {
+        const updates = [];
+        const prevFolders = vscodeMock.workspace.workspaceFolders;
+        vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: 'C:\\Project' } }];
+        vscodeMock.workspace._configMock = {
+            get: () => [],
+            update: (key, value) => {
+                updates.push([key, value]);
+                return Promise.resolve();
+            },
+            inspect: () => ({ defaultValue: 'default' })
+        };
+        try {
+            Cpp_prop('');
+            const cppUpdate = updates.find(([key]) => key === 'C_Cpp.intelliSenseEngine');
+            assert.ok(cppUpdate, 'C_Cpp.intelliSenseEngine should be updated');
+            assert.strictEqual(cppUpdate[1], 'disabled');
+        } finally {
+            vscodeMock.workspace.workspaceFolders = prevFolders;
+            vscodeMock.workspace._configMock = null;
+        }
     });
 });
 
