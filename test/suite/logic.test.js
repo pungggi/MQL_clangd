@@ -36,6 +36,7 @@ const {
 const {
     maskCommentsAndStrings,
     extractTopLevelFunctionDefs,
+    extractTopLevelVariableDefs,
     stripParamDefaults
 } = require('../../src/createProperties');
 
@@ -1283,6 +1284,47 @@ suite('maskCommentsAndStrings', () => {
     });
 });
 
+suite('extractTopLevelVariableDefs', () => {
+    test('forwards built-in file-scope variables and skips user types, inputs and locals', () => {
+        // Same shape as the reporter's indicator in #83: a static array used
+        // above its definition, a plain global, constants, comma lists.
+        const src = [
+            '#property strict',
+            'input int inp = 1;',
+            'input group "G"',
+            'enum E { A, B };',
+            'class CFoo { int m; };',
+            'CTrade trade;',
+            'static int tfsSecs[21] = { 60, 120 };',
+            'datetime checktime = 0;',
+            'const int N = 5;',
+            'unsigned long flags, mask = 3;',
+            'string names[3] = { "a", "b", "c" };',
+            'int OnInit() { int local = 1; return local; }',
+            'double prices[] = { 1.5, 2.5 };',
+            'sinput bool dbg = true;',
+            'E e = A;',
+            'int x = MathMax(1, 2), y = x;'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'tfsSecs', type: 'int', dims: '[21]', line: 7 },
+            { name: 'checktime', type: 'datetime', dims: '', line: 8 },
+            { name: 'N', type: 'const int', dims: '', line: 9 },
+            { name: 'flags', type: 'unsigned long', dims: '', line: 10 },
+            { name: 'mask', type: 'unsigned long', dims: '', line: 10 },
+            { name: 'names', type: 'string', dims: '[3]', line: 11 },
+            { name: 'prices', type: 'double', dims: '[]', line: 13 },
+            { name: 'dbg', type: 'bool', dims: '', line: 14 },
+            { name: 'x', type: 'int', dims: '', line: 16 },
+            { name: 'y', type: 'int', dims: '', line: 16 }
+        ]);
+    });
+
+    test('returns nothing for a file without file-scope variables', () => {
+        assert.deepStrictEqual(extractTopLevelVariableDefs('void OnTick() {}\n#property strict\n'), []);
+    });
+});
+
 suite('extractTopLevelFunctionDefs', () => {
     test('finds simple top-level def', () => {
         const src = 'void trigger_Forward() {\n    Print("hi");\n}\n';
@@ -1395,6 +1437,15 @@ suite('buildAutoForwardsContent', () => {
         const guardA = a.match(/#ifndef (\S+)/)[1];
         const guardB = b.match(/#ifndef (\S+)/)[1];
         assert.notStrictEqual(guardA, guardB);
+    });
+    test('emits extern forwards for file-scope variables, each with its #line', () => {
+        const out = buildAutoForwardsContent('C:/ws/SMC.mq5', [{ name: 'f', returnType: 'void', params: '', line: 3 }], [
+            { name: 'tfsSecs', type: 'int', dims: '[21]', line: 2504 },
+            { name: 'N', type: 'const int', dims: '', line: 12 }
+        ]);
+        assert.ok(out.includes('#line 2504 "C:/ws/SMC.mq5"\nextern int tfsSecs[21];'));
+        assert.ok(out.includes('#line 12 "C:/ws/SMC.mq5"\nextern const int N;'));
+        assert.ok(out.indexOf('void f();') < out.indexOf('extern int tfsSecs[21];'), 'functions come first');
     });
 });
 

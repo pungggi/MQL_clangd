@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.6.2
+
+### Features
+
+- **Outline option `mql_tools.Outline.ShowFunctionReturnTypes`** (default `true`): hide the return type next to each function, optionally together with the parameter list, so the description column stays empty. (refs #83)
+
+### Fixes
+
+- **Go to Definition still opened the generated `.auto.mqh`**: VS Code fires the active-editor event before it places the cursor on the navigation target, so the redirect saw the cursor on line 0 and did nothing. The cursor is now read a tick later. Verified with a new real-VS-Code integration test (`npm run test:integration`, also run in CI). (refs #83)
+- **Globals used above their definition did not resolve**: MQL allows a function to use a file-scope variable that is defined further down; clang then reported an undeclared identifier and dropped the whole statement, which also broke Go to Definition for the other names on that line (for example `checktime` next to `tfsSecs`). The auto-forwards header now declares every built-in-type global as `extern`. (refs #83)
+- **Outline jumped back to Macros with Follow Cursor**: macros anywhere in the file are collected, so the **Macros** group spanned most of the file and shadowed the function under the cursor. Plain symbols now take precedence over the groups. (refs #83)
+- **`input group "..."` swallowed the next declaration**: clang errored on the bare string and skipped to the next semicolon, so the input right below a group line was unknown. The compat header turns group lines into a harmless declaration. (refs #83)
+
 ## 1.6.1
 
 ### Changed

@@ -947,6 +947,7 @@ function readOutlineOptions() {
     return {
         groupEventHandlers: config.get('Outline.GroupEventHandlers') !== false,
         showFunctionParameters: config.get('Outline.ShowFunctionParameters') !== false,
+        showFunctionReturnTypes: config.get('Outline.ShowFunctionReturnTypes') !== false,
         sortGroupChildren: config.get('Outline.SortGroupChildren') === true
     };
 }
@@ -1372,9 +1373,13 @@ function MQLDocumentSymbolProvider() {
 
                 const range = new vscode.Range(startLine, 0, endLine, lines[endLine]?.length || 0);
                 functionRanges.push({ startLine, endLine });
+                // The detail column is built from two independent switches so the
+                // return type can be hidden while parameters stay visible.
+                const detail = (options.showFunctionReturnTypes ? returnType : '')
+                    + (options.showFunctionParameters ? `(${params})` : '');
                 const funcSymbol = new vscode.DocumentSymbol(
                     funcName,
-                    options.showFunctionParameters ? `${returnType}(${params})` : returnType,
+                    detail,
                     vscode.SymbolKind.Function,
                     range,
                     document.lineAt(startLine).range
@@ -1422,11 +1427,14 @@ function MQLDocumentSymbolProvider() {
                 for (const group of groups) sortSymbolTreeByName(group);
             }
 
-            // Order everything by file position so the tree matches source
-            // layout regardless of the Outline "Sort By" setting.
-            return [...groups, ...symbols].sort(
-                (a, b) => a.range.start.line - b.range.start.line
-            );
+            // Plain symbols first, then the groups. VS Code resolves the symbol
+            // under the cursor (Follow Cursor, breadcrumbs) by taking the FIRST
+            // top-level item whose range contains the position. A group such as
+            // Macros can span most of the file because its children live
+            // everywhere, so it must not shadow the function the cursor is in.
+            // Display order is unaffected: VS Code sorts the Outline by position.
+            const byPosition = (a, b) => a.range.start.line - b.range.start.line;
+            return [...symbols.sort(byPosition), ...groups.sort(byPosition)];
         }
     };
 }

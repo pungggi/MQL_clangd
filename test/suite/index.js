@@ -43,7 +43,9 @@ async function run() {
 
     const testsRoot = path.resolve(__dirname, '..');
 
-    const files = await glob('**/*.test.js', { cwd: testsRoot });
+    // test/integration/* runs against the REAL vscode API in its own host
+    // (test/runIntegration.js) and must not be loaded under the mock here.
+    const files = await glob('**/*.test.js', { cwd: testsRoot, ignore: ['**/integration/**'] });
     files.forEach(f => mocha.addFile(path.resolve(testsRoot, f)));
 
     return new Promise((c, e) => {

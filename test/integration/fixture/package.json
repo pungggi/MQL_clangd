@@ -1,0 +1,11 @@
+{
+  "name": "mql-clangd-integration-fixture",
+  "displayName": "mql-clangd integration fixture",
+  "description": "Empty host extension so the integration tests get a plain VS Code extension host without activating mql-clangd.",
+  "version": "0.0.1",
+  "publisher": "ngsoftware",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./index.js"
+}

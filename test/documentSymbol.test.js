@@ -521,6 +521,33 @@ suite('MQLDocumentSymbolProvider', () => {
         assert.strictEqual(topFunctions(symbols).length, 0);
     });
 
+    // Round 2 (reporter feedback on 1.6.0): the return type can be hidden as well
+    test('ShowFunctionReturnTypes=false drops the return type but keeps the parameter list', () => {
+        const doc = makeDocument('string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }');
+        const noType = withConfig({ 'Outline.ShowFunctionReturnTypes': false }, () => provider.provideDocumentSymbols(doc));
+        assert.strictEqual(topFunctions(noType)[0].detail, '(ENUM_TIMEFRAMES tf)');
+        const neither = withConfig({ 'Outline.ShowFunctionReturnTypes': false, 'Outline.ShowFunctionParameters': false }, () => provider.provideDocumentSymbols(doc));
+        assert.strictEqual(topFunctions(neither)[0].detail, '');
+    });
+
+    // Round 2: the Macros group spans the whole file once #define lines live
+    // everywhere; it must not shadow the function the cursor is in.
+    test('plain symbols precede the groups so Follow Cursor finds the enclosing function first', () => {
+        const doc = makeDocument([
+            '#define A 1',
+            'void Work() {',
+            '   int local = 1;',
+            '}',
+            '#define B 2',
+        ].join('\n'));
+        const symbols = provider.provideDocumentSymbols(doc);
+        const names = symbols.map(s => s.name);
+        assert.ok(names.indexOf('Work') < names.indexOf('Macros'), `plain symbols first, got ${names.join(', ')}`);
+        // VS Code sorts the Outline by position itself; the positions stay intact.
+        assert.strictEqual(findGroup(symbols, 'Macros').range.start.line, 0);
+        assert.strictEqual(topFunctions(symbols)[0].range.start.line, 1);
+    });
+
     // B2: inputs with user-defined types and the parenthesised attribute form
     test('inputs accept user-defined types and the (name = "...") attribute form', () => {
         const doc = makeDocument([

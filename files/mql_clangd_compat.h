@@ -1,5 +1,5 @@
 /**
- * MQL Compatibility Header for Clangd (v12)
+ * MQL Compatibility Header for Clangd (v13)
  *
  * Provides type definitions, function stubs, and Standard Library stubs
  * for clangd IntelliSense support in MQL4/MQL5 projects.
@@ -24,6 +24,15 @@
 // These are storage-class specifiers in MQL that clangd doesn't recognize
 #define input
 #define sinput static
+
+// MQL5 "input group \"name\"" lines: a bare string literal at file scope is not a
+// declaration, so clang reported an error and skipped to the next semicolon,
+// which swallowed the declaration on the NEXT line. Turn every group line into
+// a unique dummy declaration instead; clang only inserts the missing
+// semicolon and keeps the following declaration intact.
+#define _MQl_CAT_(a, b) a##b
+#define _MQl_CAT(a, b) _MQl_CAT_(a, b)
+#define group char const* _MQl_CAT(_mql_input_group_, __COUNTER__) =
 
 // MQL5 struct packing syntax: struct NAME pack(n) { ... }
 // Clangd doesn't understand this, so we strip it

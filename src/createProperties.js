@@ -558,6 +558,131 @@ function extractTopLevelFunctionDefs(text) {
 }
 
 /**
+ * Storage-class / qualifier words that may precede the type of a file-scope
+ * variable. `sinput` is MQL's `static` (the compat header maps it).
+ */
+const VAR_SPEC_KEYWORDS = new Set([
+    'static', 'sinput', 'extern', 'inline', 'const', 'volatile',
+    'unsigned', 'signed', 'long', 'short'
+]);
+
+/**
+ * Built-in MQL types whose file-scope variables get an `extern` forward in the
+ * auto-forwards header. User types (enums, classes, structs) are deliberately
+ * left out: they are declared later in the file or in included headers, and a
+ * forward naming a type clang does not know yet would make it reject the
+ * declaration (and every one after it in the header).
+ */
+const VAR_BASE_TYPES = new Set([
+    'bool', 'char', 'uchar', 'short', 'ushort', 'int', 'uint', 'long', 'ulong',
+    'float', 'double', 'string', 'datetime', 'color'
+]);
+
+/** Names that never introduce a variable, whatever follows them. */
+const VAR_NAME_KEYWORDS = new Set([
+    ...FUNCTION_LIKE_KEYWORDS,
+    'typedef', 'class', 'struct', 'enum', 'union', 'namespace', 'template',
+    'using', 'input', 'friend', 'public', 'private', 'protected', 'operator'
+]);
+
+const VAR_DECL_RE = new RegExp(
+    '^[ \\t]*'
+    + `((?:(?:${[...VAR_SPEC_KEYWORDS].join('|')})\\s+)*)`   // 1: specifiers / qualifiers
+    + `((?:${[...VAR_BASE_TYPES].join('|')})\\s*(?:[*&]\\s*)?)+` // 2: base type(s)
+    + '([A-Za-z_]\\w*)'                                     // 3: name
+    + '\\s*((?:\\[[^\\]\\n]*\\])*)'                          // 4: array dimensions
+    + '\\s*([=;,])',                                         // 5: what follows
+    'gm'
+);
+const VAR_NEXT_DECL_RE = /^\s*,?\s*([A-Za-z_]\w*)\s*((?:\[[^\]\n]*\])*)\s*([=;,])/;
+
+/**
+ * Blank every brace-enclosed body (function bodies, class/enum bodies, array
+ * initializers) with spaces so only file-scope text remains. Offsets and line
+ * structure are unchanged, so `lineOf` still reports the real line.
+ */
+function maskBraceBodies(masked) {
+    const out = masked.split('');
+    let depth = 0;
+    for (let i = 0; i < masked.length; i++) {
+        const c = masked[i];
+        if (c === '{') { depth++; out[i] = ' '; continue; }
+        if (c === '}') { if (depth > 0) depth--; out[i] = ' '; continue; }
+        if (depth > 0 && c !== '\n') out[i] = ' ';
+    }
+    return out.join('');
+}
+
+/**
+ * Skip an initializer: everything up to the next `,` or `;` that sits outside
+ * parentheses (braces are already blanked). Returns the offset of that
+ * separator, or -1.
+ */
+function skipInitializer(masked, from) {
+    let paren = 0;
+    for (let i = from; i < masked.length; i++) {
+        const c = masked[i];
+        if (c === '(') paren++;
+        else if (c === ')') paren--;
+        else if (paren === 0 && (c === ',' || c === ';')) return i;
+    }
+    return -1;
+}
+
+/**
+ * Find every file-scope variable of a built-in type in MQL source and return
+ * `{ name, type, dims, line }` for the auto-forwards header.
+ *
+ * Why: MQL resolves names across the whole file, so a function may use a
+ * global that is defined further down. C++ requires the declaration first;
+ * clang then reports an undeclared identifier and drops the surrounding
+ * statement, which also kills Go to Definition for the other names in it.
+ * An `extern` declaration fixes that; `-fms-compatibility` (always set by the
+ * extension) lets it coexist with a later `static` definition.
+ */
+function extractTopLevelVariableDefs(text) {
+    const masked = maskCommentsAndStrings(text);
+    const top = maskBraceBodies(masked);
+    const out = [];
+    let match;
+    VAR_DECL_RE.lastIndex = 0;
+    while ((match = VAR_DECL_RE.exec(top)) !== null) {
+        const specTokens = (match[1] || '').trim().split(/\s+/).filter(Boolean);
+        const typeTokens = specTokens.filter(t => t !== 'static' && t !== 'sinput' && t !== 'extern' && t !== 'inline');
+        const type = `${typeTokens.join(' ')}${typeTokens.length ? ' ' : ''}${match[2].replace(/\s+/g, '')}`;
+
+        let name = match[3];
+        let dims = match[4] || '';
+        let sep = match[5];
+        let cursor = match.index + match[0].length;
+        let nameIndex = match.index + match[0].match(/^[ \t]*/)[0].length + match[1].length + match[2].length;
+
+        // A declaration may list several declarators: `int a, b = 1, c[2];`
+        for (;;) {
+            if (!VAR_NAME_KEYWORDS.has(name)) {
+                out.push({ name, type, dims: dims.replace(/\s+/g, ''), line: lineOf(masked, nameIndex) });
+            }
+            if (sep === '=') {
+                const stop = skipInitializer(top, cursor);
+                if (stop < 0 || top[stop] === ';') break;
+                cursor = stop;
+            } else if (sep === ';') {
+                break;
+            }
+            // sep is ',' (possibly at `cursor` itself): read the next declarator.
+            const next = VAR_NEXT_DECL_RE.exec(top.slice(cursor));
+            if (!next) break;
+            nameIndex = cursor + next[0].match(/^\s*,?\s*/)[0].length;
+            name = next[1];
+            dims = next[2] || '';
+            sep = next[3];
+            cursor += next[0].length;
+        }
+    }
+    return out;
+}
+
+/**
  * Strip default values from a parameter list at top-level (paren/angle/bracket
  * depth 0). MQL5 errors if a default is repeated at the definition site, so
  * the forward declaration must not carry one.
@@ -605,10 +730,14 @@ function entryPathHash(entryPath) {
 
 /**
  * Build the auto-forwards header content for an entry-point file.
- * `#line N "<entryPath>"` directives keep clangd Go-to-Definition pointing
- * back at the real `.mq4`/`.mq5` source location.
+ * `#line N "<entryPath>"` directives record the real `.mq4`/`.mq5` source
+ * location of every forward (the extension follows them when clangd lands on
+ * a forward, see autoForwardsRedirect.js).
+ * @param {string} entryPath
+ * @param {Array<{name: string, returnType: string, params: string, line: number}>} defs  function definitions
+ * @param {Array<{name: string, type: string, dims: string, line: number}>} [vars]  file-scope variables of built-in types
  */
-function buildAutoForwardsContent(entryPath, defs) {
+function buildAutoForwardsContent(entryPath, defs, vars = []) {
     const forwardPath = normalizePath(entryPath);
     const guard = 'MQL_AUTO_FORWARDS_INCLUDED_' + entryPathHash(entryPath).slice(0, 16).toUpperCase();
     const lines = [];
@@ -621,6 +750,10 @@ function buildAutoForwardsContent(entryPath, defs) {
         const params = stripParamDefaults(def.params);
         lines.push(`#line ${def.line} "${forwardPath}"`);
         lines.push(`${def.returnType} ${def.name}(${params});`);
+    }
+    for (const v of vars) {
+        lines.push(`#line ${v.line} "${forwardPath}"`);
+        lines.push(`extern ${v.type} ${v.name}${v.dims};`);
     }
     lines.push('');
     lines.push('#endif');
@@ -645,6 +778,7 @@ async function generateAutoForwardsHeader(entryPath, workspacePath) {
         const buf = await fs.promises.readFile(entryPath);
         const text = decodeTextBuffer(buf);
         const defs = extractTopLevelFunctionDefs(text);
+        const vars = extractTopLevelVariableDefs(text);
 
         const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
         await fs.promises.mkdir(dir, { recursive: true });
@@ -652,7 +786,7 @@ async function generateAutoForwardsHeader(entryPath, workspacePath) {
         const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
         const shortHash = entryPathHash(entryPath).slice(0, 8);
         const outPath = pathModule.join(dir, `${base}.${shortHash}.auto.mqh`);
-        const content = buildAutoForwardsContent(entryPath, defs);
+        const content = buildAutoForwardsContent(entryPath, defs, vars);
 
         let existing = null;
         try {
@@ -1627,6 +1761,7 @@ module.exports = {
     buildAllHeaderEntries,
     maskCommentsAndStrings,
     extractTopLevelFunctionDefs,
+    extractTopLevelVariableDefs,
     stripParamDefaults,
     buildAutoForwardsContent,
     generateAutoForwardsHeader,
