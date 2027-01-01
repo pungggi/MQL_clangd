@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.1 (pre-release)
+## 1.6.0 (pre-release)
 
 ### Features
 
