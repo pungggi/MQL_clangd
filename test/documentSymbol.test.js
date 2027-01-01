@@ -712,4 +712,41 @@ suite('MQLDocumentSymbolProvider', () => {
 
         const funcs = topFunctions(provider.provideDocumentSymbols(doc));
         assert.deepStrictEqual(funcs.map(f => f.name), ['Work']);
-    });});
+    });
+
+    // PR #85 review: object construction has the same `Type name(` shape as a signature
+    test('object construction inside a function body is not a function', () => {
+        const doc = makeDocument([
+            'class CFoo {',
+            'public:',
+            '   void Run() {',
+            '      CFoo local(1);',
+            '      MqlDateTime dt(now);',
+            '   }',
+            '};',
+            'void Work() {',
+            '   CFoo local(1);',
+            '   MqlDateTime dt(now);',
+            '   if(x > 0)',
+            '   {',
+            '      CFoo nested(2);',
+            '   }',
+            '}',
+            'int After() { return 1; }',
+        ].join('\n'));
+
+        const symbols = provider.provideDocumentSymbols(doc);
+        const funcs = topFunctions(symbols);
+        assert.deepStrictEqual(funcs.map(f => f.name), ['Work', 'After']);
+
+        // Class methods are still discovered; only body statements are rejected.
+        const classes = symbols.filter(s => s.kind === vscode.SymbolKind.Class);
+        assert.strictEqual(classes.length, 1);
+        assert.deepStrictEqual(classes[0].children.map(s => s.name), ['Run']);
+
+        const allNames = [];
+        (function walk(list) { for (const s of list) { allNames.push(s.name); walk(s.children || []); } })(symbols);
+        assert.ok(!allNames.includes('local') && !allNames.includes('dt') && !allNames.includes('nested'),
+            'constructed objects must not appear as symbols');
+    });
+});

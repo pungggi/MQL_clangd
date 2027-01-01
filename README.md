@@ -92,7 +92,7 @@ You can safely add `.mql-auto-forwards/` to your `.gitignore` — it is regenera
 
 > Note: clangd ignores `#line` when it reports locations. It returns the real `.mq4`/`.mq5` definition once its background index has covered the entry file, but until then **Go to Definition** points at the forward declaration in the generated `.auto.mqh`.
 >
-> **Redirect**: to make this seamless, the extension follows the nearest `#line` directive as soon as a generated `.auto.mqh` file opens, and shows the real source instead. The redirect is skipped when that file was already visible, so you can still open it on purpose.
+> **Redirect**: to make this seamless, the extension follows the `#line` directive when **Go to Definition** lands on a forward declaration inside a generated `.auto.mqh` file, and shows the real source instead. Opening that file from the Explorer or Quick Open leaves it open: the cursor then starts at the top of the file, not on a declaration.
 
 > Note: On case-insensitive filesystems (Windows, default macOS), the include resolver canonicalizes paths to actual on-disk casing. An `#include <Keys.mqh>` directive against a `keys.mqh` file on disk now resolves correctly — earlier versions emitted a wrong-cased `compile_commands.json` entry, causing clangd to silently parse the header as a standalone TU.
 

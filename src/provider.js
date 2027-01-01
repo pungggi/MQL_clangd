@@ -1322,6 +1322,9 @@ function MQLDocumentSymbolProvider() {
             // line, and the parameter list is then read up to the MATCHING parenthesis
             // (multi-line lists and defaults such as `= (int)true` included).
             const funcRegex = /^[ \t]*(?:(?:static|virtual|export)[ \t]+)*([A-Za-z_]\w*)(?:([ \t]*[*&]+)[ \t]*|[ \t]+)([A-Za-z_]\w*)[ \t]*\(/gm;
+            // Line ranges of the functions accepted so far. Candidates inside one of
+            // these bodies are statements, not signatures (see the check below).
+            const functionRanges = [];
             while ((match = funcRegex.exec(codeText)) !== null) {
                 if (NON_RETURN_TYPE_KEYWORDS.has(match[1])) continue;
                 const openIndex = match.index + match[0].length - 1;
@@ -1332,6 +1335,10 @@ function MQLDocumentSymbolProvider() {
 
                 const pos = document.positionAt(match.index);
                 const startLine = pos.line;
+                // A statement such as `CFoo local(1);` has the same `Type name(` shape as
+                // a signature. Accepted functions precede their bodies, so the enclosing
+                // range is already known here; a body line is never a new function.
+                if (functionRanges.some(r => startLine > r.startLine && startLine <= r.endLine)) continue;
                 const returnType = match[1] + (match[2] ? match[2].replace(/\s+/g, '') : '');
                 const funcName = match[3];
                 // Collapse internal whitespace (incl. newlines) so a multi-line
@@ -1364,6 +1371,7 @@ function MQLDocumentSymbolProvider() {
                 }
 
                 const range = new vscode.Range(startLine, 0, endLine, lines[endLine]?.length || 0);
+                functionRanges.push({ startLine, endLine });
                 const funcSymbol = new vscode.DocumentSymbol(
                     funcName,
                     options.showFunctionParameters ? `${returnType}(${params})` : returnType,

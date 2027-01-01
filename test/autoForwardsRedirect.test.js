@@ -3,11 +3,24 @@ const assert = require('assert');
 const {
     parseLineDirective,
     findNearestLineDirective,
+    isOnForwardDeclaration,
     shouldRedirectAutoForwards
 } = require('../src/autoForwardsRedirect');
 
 suite('autoForwardsRedirect', () => {
     const FORWARDS_PATH = 'C:\\ws\\.mql-auto-forwards\\Main.8d70d6d0.auto.mqh';
+    // Shape of a generated forwards file (see buildAutoForwardsContent).
+    const FORWARDS_LINES = [
+        '#ifndef GUARD',
+        '#define GUARD',
+        '#line 16 "C:/ws/Main.mq5"',
+        'double Helper(double a, double b);',
+        '#line 25 "C:/ws/Main.mq5"',
+        'string TFToString(ENUM_TIMEFRAMES tf);',
+        '',
+        '#endif'
+    ];
+    const forwardsLineText = i => FORWARDS_LINES[i];
 
     test('parseLineDirective reads line number and path', () => {
         assert.deepStrictEqual(
@@ -40,6 +53,18 @@ suite('autoForwardsRedirect', () => {
     test('findNearestLineDirective returns null when no directive is above', () => {
         const lines = ['#ifndef GUARD', '#define GUARD'];
         assert.strictEqual(findNearestLineDirective(i => lines[i], 1), null);
+    });
+
+    test('isOnForwardDeclaration is true only on the line directly below a #line directive', () => {
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 3), true);
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 5), true);
+        // Intentional opens start at the top of the file: no redirect there.
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 0), false);
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 1), false);
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 2), false, 'the #line line itself is not a declaration');
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 4), false, 'a #line line');
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 6), false, 'blank line');
+        assert.strictEqual(isOnForwardDeclaration(forwardsLineText, 7), false, '#endif');
     });
 
     test('shouldRedirectAutoForwards redirects a newly shown forwards file', () => {

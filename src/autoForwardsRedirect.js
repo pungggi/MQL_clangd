@@ -8,6 +8,11 @@
  * forward. Without a background-index entry for the real definition, Go to
  * Definition therefore lands in the generated header. The `#line` comment still
  * names the true location, so we follow it automatically.
+ *
+ * Only a cursor on a forward declaration (the line right below a `#line`
+ * directive) triggers the redirect, because that is where navigation puts it.
+ * Opening the file from the Explorer or Quick Open starts at the top, so the
+ * generated file stays open for inspection.
  */
 const vscode = require('vscode');
 const mqlLogger = require('./logger');
@@ -43,6 +48,17 @@ function findNearestLineDirective(getLineText, fromLine) {
 }
 
 /**
+ * Whether the cursor sits on a forward declaration, i.e. directly below the
+ * `#line` directive that names its real source location.
+ * @param {(line: number) => string} getLineText
+ * @param {number} line  0-based cursor line
+ * @returns {boolean}
+ */
+function isOnForwardDeclaration(getLineText, line) {
+    return line >= 1 && parseLineDirective(getLineText(line - 1)) !== null;
+}
+
+/**
  * Redirect only when a generated forwards file was just opened. A file that
  * was already visible is left alone so users can still inspect it on purpose.
  * @param {string} fsPath
@@ -55,7 +71,10 @@ function shouldRedirectAutoForwards(fsPath, wasVisibleBefore) {
 
 async function redirectEditor(editor) {
     const { document, selection, viewColumn } = editor;
-    const directive = findNearestLineDirective(i => document.lineAt(i).text, selection.active.line);
+    const lineText = i => document.lineAt(i).text;
+    // Only the declaration line counts: an intentional open starts at line 0.
+    if (!isOnForwardDeclaration(lineText, selection.active.line)) return;
+    const directive = parseLineDirective(lineText(selection.active.line - 1));
     if (!directive || AUTO_FORWARDS_FILE_PATTERN.test(directive.path)) return;
 
     const targetLine = directive.line - 1;
@@ -92,6 +111,7 @@ function registerAutoForwardsRedirect(context) {
 module.exports = {
     parseLineDirective,
     findNearestLineDirective,
+    isOnForwardDeclaration,
     shouldRedirectAutoForwards,
     registerAutoForwardsRedirect
 };
