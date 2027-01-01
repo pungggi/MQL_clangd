@@ -78,6 +78,9 @@ async function redirectEditor(editor) {
     if (!directive || AUTO_FORWARDS_FILE_PATTERN.test(directive.path)) return;
 
     const targetLine = directive.line - 1;
+    // Leave the generated file's cursor at the top: VS Code restores the last view
+    // state on reopen, and a restored declaration position would redirect again.
+    editor.selection = new vscode.Selection(0, 0, 0, 0);
     await vscode.window.showTextDocument(vscode.Uri.file(directive.path), {
         viewColumn,
         preview: true,
