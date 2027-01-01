@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1
+
+### Changed
+
+- **Stable release**: the fixes and options of 1.6.0 (pre-release) are now available on the stable channel: **Go to Definition** follows `#line` out of the generated auto-forwards file, the Outline lists all inputs, properties, macros and functions, and the new `mql_tools.Outline.GroupEventHandlers` and `mql_tools.Outline.ShowFunctionParameters` settings are available to everyone. No code changes since 1.6.0. (refs #83)
+
 ## 1.6.0 (pre-release)
 
 ### Features
