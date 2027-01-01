@@ -11,6 +11,7 @@
 - [IntelliSense & Semantic Support](#intellisense--semantic-support)
 - [Quick Setup Guide](#quick-setup-guide)
 - [Minimal / Navigation-Only Mode](#minimal--navigation-only-mode)
+- [Outline View](#outline-view)
 - [Important Notes](#important-notes)
 - [MetaEditor on macOS / Linux (Wine)](#metaeditor-on-macos--linux-wine)
 - [Compile Through MetaEditor (Reload EAs on Charts)](#compile-through-metaeditor-reload-eas-on-charts)
@@ -182,6 +183,26 @@ Because `.mq4`/`.mq5`/`.mqh` files use the `cpp` language mode so `clangd` can p
 
 - The most reliable way to remove `C/C++` is to disable the Microsoft **C/C++** extension for your MQL workspace (*Extensions → C/C++ → Disable (Workspace)*). Alternatively, set `"C_Cpp.intelliSenseEngine": "disabled"` and run **`Developer: Reload Window`**.
 - VS Code has no setting or extension API to pick a default `DocumentSymbolProvider` or hide `clangd`'s outline entries while `clangd` remains active for Go to Definition. Keeping `clangd` collapsed in the Outline panel and using the **MQL Clangd** node is currently the only way to keep both MQL Clangd's grouped outline and `clangd` Go to Definition.
+
+---
+
+### Outline View
+
+The **MQL Clangd** node in the Explorer **Outline** sorts an MQL file into Properties, Includes, Imports, Macros, Inputs and Event Handlers. This keeps long files scannable without scrolling.
+
+**Settings**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `mql_tools.Outline.GroupEventHandlers` | `true` | Collect `OnInit`, `OnTick` and the other predefined handlers under one **Event Handlers** group. Turn it off to list them as normal top-level functions. |
+| `mql_tools.Outline.ShowFunctionParameters` | `true` | Show each function's parameter list next to its name. Turn it off to show only the return type. |
+| `mql_tools.Outline.SortGroupChildren` | `false` | Sort the children of each group alphabetically instead of by source order. |
+
+**Tips**
+
+- **Follow Cursor**: to have the Outline select the function under your cursor (for example after `Ctrl + LMB` on a call), enable *Follow Cursor* in the Outline view's `...` menu. Every function symbol spans its whole body, so the Outline can track the cursor anywhere inside it.
+- **Inputs and macros**: inputs of any type (including your own enums) and the `input (name = "...")` form are listed. Plain and function-like `#define` macros share the **Macros** group.
+- **Parameter names inside calls**: the grey names in front of call arguments are clangd inlay hints, not the Outline. Run *clangd: Toggle inlay hints* to hide them, or set `ParameterNames: No` under `InlayHints:` in `.clangd`.
 
 ---
 

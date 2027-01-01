@@ -413,7 +413,7 @@ suite('MQLDocumentSymbolProvider', () => {
     // Macros: function-like #define split into a separate group
     // -----------------------------------------------------------------------
 
-    test('function-like macros split into "Macro Functions"; constants stay in "Macros"', () => {
+    test('function-like macros share the "Macros" group with constants (issue #83)', () => {
         const doc = makeDocument([
             '#define LOG_INFO 1',
             '#define PI 3.14159',
@@ -423,14 +423,14 @@ suite('MQLDocumentSymbolProvider', () => {
 
         const symbols = provider.provideDocumentSymbols(doc);
         const macros = symbols.find(s => s.kind === vscode.SymbolKind.Namespace && s.name === 'Macros');
-        const macroFns = symbols.find(s => s.kind === vscode.SymbolKind.Namespace && s.name === 'Macro Functions');
 
         assert.ok(macros, 'Macros group must exist');
-        assert.deepStrictEqual(macros.children.map(c => c.name), ['LOG_INFO', 'PI']);
-
-        assert.ok(macroFns, 'Macro Functions group must exist');
-        assert.deepStrictEqual(macroFns.children.map(c => c.name), ['MAX(a,b)', 'SQUARE(x)']);
-        assert.ok(macroFns.children.every(c => c.kind === vscode.SymbolKind.Function));
+        assert.deepStrictEqual(macros.children.map(c => c.name), ['LOG_INFO', 'PI', 'MAX(a,b)', 'SQUARE(x)']);
+        assert.deepStrictEqual(
+            macros.children.map(c => c.kind),
+            [vscode.SymbolKind.Constant, vscode.SymbolKind.Constant, vscode.SymbolKind.Function, vscode.SymbolKind.Function]
+        );
+        assert.ok(!symbols.some(s => s.name === 'Macro Functions'));
     });
 
     test('object-like macro with a parenthesised value is NOT treated as function-like', () => {
@@ -482,4 +482,234 @@ suite('MQLDocumentSymbolProvider', () => {
             ['#include <Zebra.mqh>', '#include <Alpha.mqh>']
         );
     });
-});
+
+    // -----------------------------------------------------------------------
+    // Issue #83: Outline fixes and options
+    // -----------------------------------------------------------------------
+
+    function withConfig(values, body) {
+        vscode.workspace._configMock = { get: (key, fallback) => (key in values ? values[key] : fallback) };
+        try {
+            return body();
+        } finally {
+            vscode.workspace._configMock = null;
+        }
+    }
+
+    const findGroup = (symbols, name) => symbols.find(s => s.kind === vscode.SymbolKind.Namespace && s.name === name);
+    const topFunctions = symbols => symbols.filter(s => s.kind === vscode.SymbolKind.Function);
+
+    // B1: event handlers group is optional
+    test('GroupEventHandlers=false keeps event handlers as top-level functions', () => {
+        const doc = makeDocument([
+            'int OnInit() {',
+            '   return 0;',
+            '}',
+            'void OnTick() {',
+            '}',
+        ].join('\n'));
+
+        const symbols = withConfig({ 'Outline.GroupEventHandlers': false }, () => provider.provideDocumentSymbols(doc));
+        assert.ok(!findGroup(symbols, 'Event Handlers'), 'No Event Handlers group when disabled');
+        assert.deepStrictEqual(topFunctions(symbols).map(s => s.name), ['OnInit', 'OnTick']);
+    });
+
+    test('GroupEventHandlers default (true) still groups event handlers', () => {
+        const doc = makeDocument('void OnTick() {\n}');
+        const symbols = provider.provideDocumentSymbols(doc);
+        assert.ok(findGroup(symbols, 'Event Handlers'));
+        assert.strictEqual(topFunctions(symbols).length, 0);
+    });
+
+    // B2: inputs with user-defined types and the parenthesised attribute form
+    test('inputs accept user-defined types and the (name = "...") attribute form', () => {
+        const doc = makeDocument([
+            'input (name = "Show Range?") bool inprange = false;',
+            'input enT3Type inpT3Original = t3_fulksmat; // T3 calculation mode',
+            'input ENUM_APPLIED_PRICE inpPrice = PRICE_TYPICAL;',
+            'input ENUM_TIMEFRAMES inpSortTF = PERIOD_H6;',
+            'input MSSideBttns inpMSSideBttns = b;',
+            'sinput string inpNote = "a)b";',
+            'input group "Section"',
+        ].join('\n'));
+
+        const symbols = provider.provideDocumentSymbols(doc);
+        const inputs = findGroup(symbols, 'Inputs');
+        assert.ok(inputs, 'Inputs group must exist');
+        const fields = inputs.children.filter(c => c.kind === vscode.SymbolKind.Field);
+        assert.deepStrictEqual(
+            fields.map(f => f.name),
+            ['inprange', 'inpT3Original', 'inpPrice', 'inpSortTF', 'inpMSSideBttns', 'inpNote']
+        );
+        assert.strictEqual(fields[0].detail, 'input bool = false');
+        assert.strictEqual(fields[1].detail, 'input enT3Type = t3_fulksmat');
+        assert.strictEqual(fields[5].detail, 'sinput string = "a)b"');
+        assert.strictEqual(fields[0].range.start.line, 0);
+    });
+
+    // B3: signature capture spans lines up to the matching ')'
+    test('parameters with nested parentheses in defaults are captured completely', () => {
+        const doc = makeDocument([
+            'void Configure(int a, int b = (int)true, string c = "x)y",',
+            '               double d = MathAbs(-1.5)) {',
+            '}',
+        ].join('\n'));
+
+        const funcs = topFunctions(provider.provideDocumentSymbols(doc));
+        assert.strictEqual(funcs.length, 1);
+        assert.strictEqual(
+            funcs[0].detail,
+            'void(int a, int b = (int)true, string c = "x)y", double d = MathAbs(-1.5))'
+        );
+        assert.strictEqual(funcs[0].range.end.line, 2);
+    });
+
+    test('an overload with four parameters shows all four names', () => {
+        const doc = makeDocument([
+            'bool DeleteAll(long chart, string prefix, int sub = -1, int type = -1) {',
+            '   return true;',
+            '}',
+            'bool DeleteAll(long chart, int sub, int type) {',
+            '   return true;',
+            '}',
+        ].join('\n'));
+
+        const funcs = topFunctions(provider.provideDocumentSymbols(doc));
+        assert.strictEqual(funcs.length, 2);
+        assert.strictEqual(funcs[0].detail, 'bool(long chart, string prefix, int sub = -1, int type = -1)');
+        assert.strictEqual(funcs[1].detail, 'bool(long chart, int sub, int type)');
+    });
+
+    test('ShowFunctionParameters=false hides the parameter list', () => {
+        const doc = makeDocument('string Name(int a, double b = (double)1) {\n}');
+        const funcs = withConfig({ 'Outline.ShowFunctionParameters': false },
+            () => topFunctions(provider.provideDocumentSymbols(doc)));
+        assert.strictEqual(funcs[0].detail, 'string');
+    });
+
+    test('ShowFunctionParameters default (true) shows the parameter list', () => {
+        const doc = makeDocument('string Name(int a) {\n}');
+        assert.strictEqual(topFunctions(provider.provideDocumentSymbols(doc))[0].detail, 'string(int a)');
+    });
+
+    // B4: ranges must span the whole body so VS Code's "Follow Cursor" can reveal the function
+    test('function range spans the whole body, including braces inside strings', () => {
+        const doc = makeDocument([
+            'void Log() {',
+            '   Print("{ not a block");',
+            '   if(true) {',
+            '      Print("}}");',
+            '   }',
+            '}',
+            'void Next() {',
+            '}',
+        ].join('\n'));
+
+        const funcs = topFunctions(provider.provideDocumentSymbols(doc));
+        assert.strictEqual(funcs[0].range.start.line, 0);
+        assert.strictEqual(funcs[0].range.end.line, 5);
+        assert.strictEqual(funcs[1].range.start.line, 6);
+    });
+
+    // B5: plain and function-like macros share one "Macros" group
+    test('plain and function-like #define macros all land in one Macros group', () => {
+        const doc = makeDocument([
+            '#define LOG_INFO 1',
+            '#define EMPTY_FLAG',
+            '#define\tTABBED\t\t42',
+            '  #define INDENTED 7',
+            '#define MAX(a,b) ((a)>(b)?(a):(b))',
+            '#define SQUARE(x) ((x)*(x))',
+        ].join('\n'));
+
+        const symbols = provider.provideDocumentSymbols(doc);
+        const macros = findGroup(symbols, 'Macros');
+        assert.ok(macros, 'Macros group must exist');
+        assert.deepStrictEqual(
+            macros.children.map(c => c.name),
+            ['LOG_INFO', 'EMPTY_FLAG', 'TABBED', 'INDENTED', 'MAX(a,b)', 'SQUARE(x)']
+        );
+        assert.strictEqual(macros.detail, '6');
+        assert.strictEqual(macros.children[0].kind, vscode.SymbolKind.Constant);
+        assert.strictEqual(macros.children[4].kind, vscode.SymbolKind.Function);
+        assert.ok(!findGroup(symbols, 'Macro Functions'), 'No separate Macro Functions group');
+    });
+
+    // B6: the 19-line #property block from the issue must yield 19 entries
+    const ISSUE_83_PROPERTIES = [
+        '#property indicator_chart_window',
+        '#property indicator_plots\t\t4',
+        '#property indicator_buffers\t        17',
+        '//---',
+        '#property indicator_type1\t\tDRAW_COLOR_CANDLES',
+        '#property indicator_label1\t\t"HA Open;HA High;HA Low;HA Close"',
+        "#property indicator_color1\t\tclrSilver,C'255,170,0',clrRed",
+        '//---',
+        '#property indicator_type2\t\tDRAW_LINE',
+        '#property indicator_label2\t\t"DSEMA"',
+        "#property indicator_color2\t\tC'5,224,255'",
+        '#property indicator_style2\t\tSTYLE_SOLID',
+        '#property indicator_width2\t\t2',
+        '//---',
+        '#property indicator_type3\t\tDRAW_COLOR_CANDLES',
+        '#property indicator_label3\t\t"NHAO;NHAH;NHAL;NHAC"',
+        "#property indicator_color3\t\tC'255,170,0',clrRed",
+        '//---',
+        '#property indicator_type4\t\tDRAW_LINE',
+        '#property indicator_label4\t\t"NDSEMA"',
+        "#property indicator_color4\t\tC'5,224,255'",
+        '#property indicator_style4\t\tSTYLE_SOLID',
+        '#property indicator_width4\t\t2',
+    ];
+
+    for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+        test(`all 19 #property lines of the issue are listed (${label})`, () => {
+            const doc = makeDocument(ISSUE_83_PROPERTIES.join(eol));
+            const props = findGroup(provider.provideDocumentSymbols(doc), 'Properties');
+            assert.ok(props, 'Properties group must exist');
+            assert.strictEqual(props.children.length, 19);
+            assert.strictEqual(props.children[0].name, '#property indicator_chart_window');
+            assert.strictEqual(props.children[0].detail, '');
+            assert.strictEqual(props.children[1].name, '#property indicator_plots');
+            assert.strictEqual(props.children[1].detail, '4');
+            assert.strictEqual(props.children[1].range.start.line, 1);
+        });
+    }
+
+    // B7: return types are not limited to the built-in MQL types
+    test('functions with user-defined or ALL-CAPS return types are listed', () => {
+        const doc = makeDocument([
+            'ENUM_TIMEFRAMES StringToTF(string tf){}',
+            'ENUM_TIMEFRAMES Other(string tf) {',
+            '}',
+            'CFoo* Make(int x) {',
+            '   return new CFoo(x);',
+            '}',
+            'MyStruct Get()',
+            '{',
+            '   return s;',
+            '}',
+        ].join('\n'));
+
+        const funcs = topFunctions(provider.provideDocumentSymbols(doc));
+        assert.deepStrictEqual(funcs.map(f => f.name), ['StringToTF', 'Other', 'Make', 'Get']);
+        assert.strictEqual(funcs[0].detail, 'ENUM_TIMEFRAMES(string tf)');
+        assert.strictEqual(funcs[0].range.end.line, 0);
+        assert.strictEqual(funcs[2].detail, 'CFoo*(int x)');
+    });
+
+    test('statements inside a body are not mistaken for functions', () => {
+        const doc = makeDocument([
+            'int Work(int x) {',
+            '   if(x > 0)',
+            '      return Compute(x);',
+            '   else',
+            '      return Compute(-x);',
+            '   else Compute(1);',
+            '   delete Compute(2);',
+            '}',
+        ].join('\n'));
+
+        const funcs = topFunctions(provider.provideDocumentSymbols(doc));
+        assert.deepStrictEqual(funcs.map(f => f.name), ['Work']);
+    });});
