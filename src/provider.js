@@ -900,6 +900,58 @@ function stripMQLComments(text) {
 }
 
 /**
+ * Replace the contents of string and char literals with spaces (quotes and line
+ * structure stay intact). Brace and parenthesis scanning then ignores
+ * characters such as `{` or `)` that only appear inside literals.
+ * Literals never span lines, so an unterminated quote is left untouched.
+ */
+function maskStringLiterals(text) {
+    return text.replace(
+        /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g,
+        literal => literal[0] + ' '.repeat(literal.length - 2) + literal[literal.length - 1]
+    );
+}
+
+/**
+ * Offset of the `)` that closes the `(` at `openIndex`, or -1 when unbalanced.
+ * Expects literal-masked text so parentheses inside strings are not counted.
+ * Lets a parameter list span lines and contain nested parentheses such as
+ * `int b = (int)true`.
+ */
+function findMatchingParen(maskedText, openIndex) {
+    let depth = 0;
+    for (let i = openIndex; i < maskedText.length; i++) {
+        if (maskedText[i] === '(') depth++;
+        else if (maskedText[i] === ')' && --depth === 0) return i;
+    }
+    return -1;
+}
+
+/**
+ * Words that can precede `identifier(` at the start of a statement without
+ * being a return type. The function regex accepts any identifier as return
+ * type (enums, classes, structs), so statements like `return Foo(x);` or
+ * `else Foo(y);` inside a body must be rejected here.
+ */
+const NON_RETURN_TYPE_KEYWORDS = new Set([
+    'return', 'else', 'new', 'delete', 'case', 'goto', 'typedef', 'throw', 'do',
+    'if', 'for', 'while', 'switch', 'sizeof', 'break', 'continue', 'static', 'virtual', 'export'
+]);
+
+/**
+ * Read the Outline options. Both default to true, so only an explicit `false`
+ * turns them off (this also keeps partial test/config mocks working).
+ */
+function readOutlineOptions() {
+    const config = vscode.workspace.getConfiguration('mql_tools');
+    return {
+        groupEventHandlers: config.get('Outline.GroupEventHandlers') !== false,
+        showFunctionParameters: config.get('Outline.ShowFunctionParameters') !== false,
+        sortGroupChildren: config.get('Outline.SortGroupChildren') === true
+    };
+}
+
+/**
  * The predefined MQL5 event-handler functions. Top-level functions whose name
  * is in this set are collected under an "Event Handlers" Outline group; any
  * other On*-prefixed function (e.g. a user helper like OnboardUser) stays a
@@ -1039,9 +1091,9 @@ function MQLDocumentSymbolProvider() {
             // Character offsets and line numbers are identical to `text`.
             const strippedText = stripMQLComments(text);
             const strippedLines = strippedText.split('\n');
-
-            // MQL types for matching
-            const mqlTypes = 'int|uint|long|ulong|short|ushort|char|uchar|double|float|string|bool|datetime|color|void';
+            // Literal-masked copy for brace/parenthesis scanning (offsets unchanged).
+            const codeText = maskStringLiterals(strippedText);
+            const codeLines = codeText.split('\n');
 
             // Track class/struct ranges for nesting functions
             const classRanges = [];
@@ -1052,15 +1104,17 @@ function MQLDocumentSymbolProvider() {
             // =========================================================
             const propertySymbols = [];
             const includeSymbols = [];
-            const defineSymbols = [];          // object-like #define constants
-            const defineFunctionSymbols = [];  // function-like #define X(a,b) macros
+            const macroSymbols = [];          // #define constants and function-like macros
             const importSymbols = [];
             const inputSymbols = [];
             const inputSections = [];          // `input group "..."` section directives
             const eventSymbols = [];
+            const options = readOutlineOptions();
 
             // #property directives
-            const propertyRegex = /^#property\s+(\w+)\s*(.*)/gm;
+            // `[ \t]` (not `\s`): a value-less line such as `#property indicator_chart_window`
+            // must not consume the newline and swallow the next #property into its value.
+            const propertyRegex = /^#property[ \t]+(\w+)[ \t]*(.*)/gm;
             let match;
             while ((match = propertyRegex.exec(strippedText)) !== null) {
                 const pos = document.positionAt(match.index);
@@ -1095,9 +1149,10 @@ function MQLDocumentSymbolProvider() {
                 includeSymbols.push(symbol);
             }
 
-            // #define macros — a `(` immediately after the name (no space)
-            // marks a function-like macro; those go to a separate group.
-            const defineRegex = /^#define[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)(\([^)]*\))?(?:[ \t]+(.*))?/gm;
+            // #define macros, both forms share one "Macros" group. A `(` immediately
+            // after the name (no space) marks a function-like macro (Function icon).
+            // Indentation and `# define` are accepted because the preprocessor allows them.
+            const defineRegex = /^[ \t]*#[ \t]*define[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)(\([^)]*\))?(?:[ \t]+(.*))?/gm;
             while ((match = defineRegex.exec(strippedText)) !== null) {
                 const pos = document.positionAt(match.index);
                 const line = document.lineAt(pos.line);
@@ -1106,7 +1161,7 @@ function MQLDocumentSymbolProvider() {
                 const defineValue = match[3] ? match[3].trim() : '';
 
                 if (macroParams) {
-                    defineFunctionSymbols.push(new vscode.DocumentSymbol(
+                    macroSymbols.push(new vscode.DocumentSymbol(
                         `${defineName}${macroParams}`,
                         defineValue,
                         vscode.SymbolKind.Function,
@@ -1114,7 +1169,7 @@ function MQLDocumentSymbolProvider() {
                         line.range
                     ));
                 } else {
-                    defineSymbols.push(new vscode.DocumentSymbol(
+                    macroSymbols.push(new vscode.DocumentSymbol(
                         defineName,
                         defineValue,
                         vscode.SymbolKind.Constant,
@@ -1154,7 +1209,10 @@ function MQLDocumentSymbolProvider() {
                 inputSections.push({ name: match[1] || '(unnamed)', line: pos.line });
             }
 
-            const inputRegex = new RegExp(`^[ \\t]*(input|sinput)[ \\t]+(${mqlTypes})[ \\t]+([a-zA-Z_][a-zA-Z0-9_]*)(?:[ \\t]*=[ \\t]*([^;\\n]+))?`, 'gm');
+            // Any identifier is a valid type (enums, classes), and an optional
+            // `(name = "...")` attribute may sit between the keyword and the type.
+            // `input group "..."` never matches: a string cannot be a variable name.
+            const inputRegex = /^[ \t]*(input|sinput)(?:[ \t]*\((?:[^)"]|"[^"]*")*\))?[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)(?:[ \t]*=[ \t]*([^;\n]+))?/gm;
             while ((match = inputRegex.exec(strippedText)) !== null) {
                 const pos = document.positionAt(match.index);
                 const line = document.lineAt(pos.line);
@@ -1191,7 +1249,7 @@ function MQLDocumentSymbolProvider() {
                 let foundOpen = false;
                 let endLine = startLine;
                 for (let i = startLine; i < strippedLines.length; i++) {
-                    const lineText = strippedLines[i];
+                    const lineText = codeLines[i];
                     for (const char of lineText) {
                         if (char === '{') { braceCount++; foundOpen = true; }
                         else if (char === '}') braceCount--;
@@ -1226,7 +1284,7 @@ function MQLDocumentSymbolProvider() {
                 let foundOpen = false;
                 let endLine = startLine;
                 for (let i = startLine; i < strippedLines.length; i++) {
-                    const lineText = strippedLines[i];
+                    const lineText = codeLines[i];
                     for (const char of lineText) {
                         if (char === '{') {
                             braceCount++;
@@ -1257,26 +1315,42 @@ function MQLDocumentSymbolProvider() {
             // =========================================================
             // FUNCTIONS - Including methods inside classes
             // =========================================================
-            // `([^)]*)` lets the parameter list span multiple lines (a common
-            // MQL style for overloaded helpers). The leading `[ \t]*` still keeps
-            // match.index anchored on the signature line, and running against
-            // strippedText ignores signatures inside /* */ comments.
-            const funcRegex = new RegExp(`^[ \\t]*(?:static[ \\t]+)?(?:virtual[ \\t]+)?(?:export[ \\t]+)?(${mqlTypes})[ \\t]+([a-zA-Z_][a-zA-Z0-9_]*)[ \\t]*\\(([^)]*)\\)`, 'gm');
-            while ((match = funcRegex.exec(strippedText)) !== null) {
+            // Any identifier is accepted as return type (ENUM_TIMEFRAMES, CFoo*,
+            // user structs); statements such as `return Foo(x);` are filtered out via
+            // NON_RETURN_TYPE_KEYWORDS. Running on the literal-masked text keeps strings
+            // out of the scan, the leading `[ \\t]*` anchors match.index on the signature
+            // line, and the parameter list is then read up to the MATCHING parenthesis
+            // (multi-line lists and defaults such as `= (int)true` included).
+            const funcRegex = /^[ \t]*(?:(?:static|virtual|export)[ \t]+)*([A-Za-z_]\w*)(?:([ \t]*[*&]+)[ \t]*|[ \t]+)([A-Za-z_]\w*)[ \t]*\(/gm;
+            // Line ranges of the functions accepted so far. Candidates inside one of
+            // these bodies are statements, not signatures (see the check below).
+            const functionRanges = [];
+            while ((match = funcRegex.exec(codeText)) !== null) {
+                if (NON_RETURN_TYPE_KEYWORDS.has(match[1])) continue;
+                const openIndex = match.index + match[0].length - 1;
+                const closeIndex = findMatchingParen(codeText, openIndex);
+                if (closeIndex < 0) continue;
+                // Resume after the parameter list so its defaults are never re-scanned.
+                funcRegex.lastIndex = closeIndex + 1;
+
                 const pos = document.positionAt(match.index);
                 const startLine = pos.line;
-                const returnType = match[1];
-                const funcName = match[2];
+                // A statement such as `CFoo local(1);` has the same `Type name(` shape as
+                // a signature. Accepted functions precede their bodies, so the enclosing
+                // range is already known here; a body line is never a new function.
+                if (functionRanges.some(r => startLine > r.startLine && startLine <= r.endLine)) continue;
+                const returnType = match[1] + (match[2] ? match[2].replace(/\s+/g, '') : '');
+                const funcName = match[3];
                 // Collapse internal whitespace (incl. newlines) so a multi-line
                 // signature renders as a single tidy detail label.
-                const params = match[3].replace(/\s+/g, ' ').trim();
+                const params = strippedText.slice(openIndex + 1, closeIndex).replace(/\s+/g, ' ').trim();
 
                 // Find function body end (brace-count on comment-stripped lines)
                 let braceCount = 0;
                 let foundOpen = false;
                 let endLine = startLine;
                 for (let i = startLine; i < strippedLines.length; i++) {
-                    const lineText = strippedLines[i];
+                    const lineText = codeLines[i];
                     for (const char of lineText) {
                         if (char === '{') {
                             braceCount++;
@@ -1297,9 +1371,10 @@ function MQLDocumentSymbolProvider() {
                 }
 
                 const range = new vscode.Range(startLine, 0, endLine, lines[endLine]?.length || 0);
+                functionRanges.push({ startLine, endLine });
                 const funcSymbol = new vscode.DocumentSymbol(
                     funcName,
-                    `${returnType}(${params})`,
+                    options.showFunctionParameters ? `${returnType}(${params})` : returnType,
                     vscode.SymbolKind.Function,
                     range,
                     document.lineAt(startLine).range
@@ -1314,7 +1389,7 @@ function MQLDocumentSymbolProvider() {
                     // Add as child of class
                     funcSymbol.kind = vscode.SymbolKind.Method;
                     parentClass.symbol.children.push(funcSymbol);
-                } else if (MQL_EVENT_HANDLERS.has(funcName)) {
+                } else if (options.groupEventHandlers && MQL_EVENT_HANDLERS.has(funcName)) {
                     // Predefined MQL5 event handler → "Event Handlers" group
                     eventSymbols.push(funcSymbol);
                 } else {
@@ -1335,8 +1410,7 @@ function MQLDocumentSymbolProvider() {
                 buildSymbolGroup('Properties', propertySymbols),
                 buildSymbolGroup('Includes', includeSymbols),
                 buildSymbolGroup('Imports', importSymbols),
-                buildSymbolGroup('Macros', defineSymbols),
-                buildSymbolGroup('Macro Functions', defineFunctionSymbols),
+                buildSymbolGroup('Macros', macroSymbols),
                 buildInputsGroup(inputSymbols, inputSections),
                 buildSymbolGroup('Event Handlers', eventSymbols)
             ].filter(Boolean);
@@ -1344,10 +1418,7 @@ function MQLDocumentSymbolProvider() {
             // Optional: sort each group's children alphabetically. Effective
             // only under VS Code's default "Position" Outline sort (its own
             // "Sort By" mode otherwise wins).
-            const sortChildren = vscode.workspace
-                .getConfiguration('mql_tools')
-                .get('Outline.SortGroupChildren') === true;
-            if (sortChildren) {
+            if (options.sortGroupChildren) {
                 for (const group of groups) sortSymbolTreeByName(group);
             }
 

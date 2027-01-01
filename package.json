@@ -282,6 +282,16 @@
                     "default": false,
                     "markdownDescription": "Sort the children of Outline groups (Includes, Inputs, Macros, …) alphabetically by name. When off, they follow source order. **Note:** only takes effect under the Outline view's default *Sort By: Position* mode — VS Code's own *Sort By: Name/Type* setting overrides this."
                 },
+                "mql_tools.Outline.GroupEventHandlers": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Collect the predefined event handlers (`OnInit`, `OnTick`, `OnDeinit`, ...) under one **Event Handlers** group in the Outline. When off, they are listed as ordinary top-level functions."
+                },
+                "mql_tools.Outline.ShowFunctionParameters": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show each function's parameter list next to its name in the Outline. When off, only the return type is shown, which keeps long signatures from crowding the view."
+                },
                 "mql_tools.Wine.Enabled": {
                     "type": "boolean",
                     "default": false,

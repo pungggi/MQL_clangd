@@ -43,6 +43,7 @@ const { ArrangeCharts, createStatusBar } = require('./chartLayout');
 const { createOrShow: EditChartLayouts } = require('./chartLayoutEditor');
 const { Hover_log, DefinitionProvider, Hover_MQL, ItemProvider, HelpProvider, ColorProvider, MQLDocumentSymbolProvider, getObjItems, clearSymbolCache, getIncludeDir } = require('./provider');
 const { registerLightweightDiagnostics } = require('./lightweightDiagnostics');
+const { registerAutoForwardsRedirect } = require('./autoForwardsRedirect');
 const { sweepDbgBuildArtifacts } = require('./tempSweep');
 const unresolvedSymbolWatcher = require('./unresolvedSymbolWatcher');
 const { CreateProperties, generatePortableSwitch, resolvePathRelativeToWorkspace, haveIncludesChanged } = require('./createProperties');
@@ -2151,10 +2152,25 @@ function activate(context) {
 
     context.subscriptions.push(vscode.languages.registerHoverProvider('mql-output', Hover_log()));
     context.subscriptions.push(vscode.languages.registerDefinitionProvider('mql-output', DefinitionProvider()));
+    // Go to Definition can land in a generated .auto.mqh forwards file when clangd's
+    // background index has no entry yet; follow its #line annotation to the real source.
+    registerAutoForwardsRedirect(context);
     context.subscriptions.push(vscode.languages.registerHoverProvider({ pattern: '**/*.{mq4,mq5,mqh}' }, Hover_MQL()));
     context.subscriptions.push(vscode.languages.registerColorProvider({ pattern: '**/*.{mq4,mq5,mqh}' }, ColorProvider()));
     context.subscriptions.push(vscode.languages.registerCompletionItemProvider({ pattern: '**/*.{mq4,mq5,mqh}' }, ItemProvider()));
-    context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider({ pattern: '**/*.{mq4,mq5,mqh}' }, MQLDocumentSymbolProvider()));
+    // VS Code caches the Outline per document version AND provider list, so a
+    // changed `mql_tools.Outline.*` setting only applies once the registration is
+    // swapped. Re-registering is the documented way to force that refresh.
+    const outlineSelector = { pattern: '**/*.{mq4,mq5,mqh}' };
+    let outlineProviderRegistration = vscode.languages.registerDocumentSymbolProvider(outlineSelector, MQLDocumentSymbolProvider());
+    context.subscriptions.push({ dispose: () => outlineProviderRegistration.dispose() });
+    if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+        context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event) => {
+            if (!event.affectsConfiguration('mql_tools.Outline')) return;
+            outlineProviderRegistration.dispose();
+            outlineProviderRegistration = vscode.languages.registerDocumentSymbolProvider(outlineSelector, MQLDocumentSymbolProvider());
+        }));
+    }
     // Signature help provider is registered immediately, but HelpProvider()
     // is constructed lazily on first use: building it scans the MQL standard
     // library docs, and the old sleep(1000)-deferred registration both delayed
