@@ -205,7 +205,7 @@ The **MQL Clangd** node in the Explorer **Outline** sorts an MQL file into Prope
 
 **Tips**
 
-- **Follow Cursor**: to have the Outline select the function under your cursor (for example after `Ctrl + LMB` on a call), enable *Follow Cursor* in the Outline view's `...` menu. Every function symbol spans its whole body, so the Outline can track the cursor anywhere inside it. Functions and classes take precedence over the groups, so a `#define` somewhere else in the file never pulls the selection back to **Macros**.
+- **Follow Cursor**: to have the Outline select the function under your cursor (for example after `Ctrl + LMB` on a call), enable *Follow Cursor* in the Outline view's `...` menu. Every function symbol spans its whole body, so the Outline can track the cursor anywhere inside it. Functions, event handlers and classes take precedence over the groups, and a group whose entries are scattered across the file (typically **Macros**) is kept from shadowing anything between its entries.
 - **Inputs and macros**: inputs of any type (including your own enums) and the `input (name = "...")` form are listed. Plain and function-like `#define` macros share the **Macros** group.
 - **Parameter names inside calls**: the grey names in front of call arguments are clangd inlay hints, not the Outline. Run *clangd: Toggle inlay hints* to hide them, or set `ParameterNames: No` under `InlayHints:` in `.clangd`.
 

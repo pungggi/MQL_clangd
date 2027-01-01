@@ -1323,6 +1323,28 @@ suite('extractTopLevelVariableDefs', () => {
     test('returns nothing for a file without file-scope variables', () => {
         assert.deepStrictEqual(extractTopLevelVariableDefs('void OnTick() {}\n#property strict\n'), []);
     });
+
+    test('ignores multi-line parameter lists, conditional duplicates and macro bounds (PR #86 review)', () => {
+        const src = [
+            'void f(',
+            '    int value,',
+            '    int other) {}',
+            'double value = 1;',
+            '#define COUNT 4',
+            'int values[COUNT];',
+            'int fixed[ 3 ];',
+            'int expr[2 - -1];',
+            '#ifdef __MQL4__',
+            'int mode = 1;',
+            '#else',
+            'double mode = 2;',
+            '#endif'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'value', type: 'double', dims: '', line: 4 },
+            { name: 'fixed', type: 'int', dims: '[3]', line: 7 }
+        ]);
+    });
 });
 
 suite('extractTopLevelFunctionDefs', () => {

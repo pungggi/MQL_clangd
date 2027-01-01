@@ -295,7 +295,7 @@
                 "mql_tools.Outline.ShowFunctionReturnTypes": {
                     "type": "boolean",
                     "default": true,
-                    "markdownDescription": "Show each function's return type next to its name in the Outline. When off (optionally together with *Show Function Parameters*), the description column stays empty."
+                    "markdownDescription": "Show each function's return type next to its name in the Outline. When off, only the parameter list remains; turn off *Show Function Parameters* as well to keep the description column empty."
                 },
                 "mql_tools.Wine.Enabled": {
                     "type": "boolean",

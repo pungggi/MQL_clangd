@@ -992,7 +992,7 @@ const MQL_EVENT_HANDLERS = new Set([
  *                                      input count for a sectioned Inputs group).
  * @returns {vscode.DocumentSymbol|null}
  */
-function buildSymbolGroup(name, children, detailOverride) {
+function buildSymbolGroup(name, children, detailOverride, options = {}) {
     if (!children || children.length === 0) return null;
 
     let startLine = children[0].range.start.line;
@@ -1011,7 +1011,27 @@ function buildSymbolGroup(name, children, detailOverride) {
         }
     }
 
-    const range = new vscode.Range(startLine, 0, endLine, endChar);
+    // VS Code resolves the symbol under the cursor (Follow Cursor, breadcrumbs)
+    // by taking the FIRST top-level item whose range contains the position. A
+    // group whose children sit far apart (macros anywhere in the file) or
+    // inside function bodies would therefore shadow every function between
+    // them. Such a "scattered" group keeps only the position of its first
+    // child: enough for the Outline to place it, too little to shadow anything.
+    // The Event Handlers group is exempt: its children are functions, so the
+    // cursor sits INSIDE them and the full span is the point.
+    let scattered = false;
+    if (!options.functional) {
+        const bodyRanges = options.functionRanges || [];
+        for (let i = 0; i < children.length && !scattered; i++) {
+            const line = children[i].range.start.line;
+            if (i > 0 && line - children[i - 1].range.end.line > SCATTERED_GROUP_GAP_LINES) scattered = true;
+            if (bodyRanges.some(r => line > r.startLine && line <= r.endLine)) scattered = true;
+        }
+    }
+
+    const range = scattered
+        ? new vscode.Range(startLine, 0, startLine, 0)
+        : new vscode.Range(startLine, 0, endLine, endChar);
     const selectionRange = new vscode.Range(startLine, 0, startLine, 0);
     const group = new vscode.DocumentSymbol(
         name,
@@ -1021,8 +1041,16 @@ function buildSymbolGroup(name, children, detailOverride) {
         selectionRange
     );
     group.children.push(...children);
+    group.scattered = scattered;
+    group.functional = Boolean(options.functional);
     return group;
 }
+
+/**
+ * A group whose children sit more than this many lines apart counts as
+ * "scattered" (see buildSymbolGroup).
+ */
+const SCATTERED_GROUP_GAP_LINES = 30;
 
 /**
  * Recursively sort a symbol's children (and their descendants) by name, in
@@ -1047,10 +1075,10 @@ function sortSymbolTreeByName(symbol) {
  * @param {{name:string,line:number}[]} sections      `input group` directives, file order.
  * @returns {vscode.DocumentSymbol|null}
  */
-function buildInputsGroup(inputSymbols, sections) {
+function buildInputsGroup(inputSymbols, sections, functionRanges) {
     if (inputSymbols.length === 0) return null;
     if (!sections || sections.length === 0) {
-        return buildSymbolGroup('Inputs', inputSymbols);
+        return buildSymbolGroup('Inputs', inputSymbols, undefined, { functionRanges });
     }
 
     const ordered = [...sections].sort((a, b) => a.line - b.line);
@@ -1069,12 +1097,12 @@ function buildInputsGroup(inputSymbols, sections) {
 
     const children = [...ungrouped];
     for (const b of buckets) {
-        const node = buildSymbolGroup(b.name, b.items);
+        const node = buildSymbolGroup(b.name, b.items, undefined, { functionRanges });
         if (node) children.push(node); // skip empty sections
     }
     if (children.length === 0) return null;
 
-    return buildSymbolGroup('Inputs', children, String(inputSymbols.length));
+    return buildSymbolGroup('Inputs', children, String(inputSymbols.length), { functionRanges });
 }
 
 /**
@@ -1411,13 +1439,14 @@ function MQLDocumentSymbolProvider() {
             // A group is emitted only when it has members; its range spans
             // its children so breadcrumbs and "reveal in outline" work.
             // =========================================================
+            const groupOptions = { functionRanges };
             const groups = [
-                buildSymbolGroup('Properties', propertySymbols),
-                buildSymbolGroup('Includes', includeSymbols),
-                buildSymbolGroup('Imports', importSymbols),
-                buildSymbolGroup('Macros', macroSymbols),
-                buildInputsGroup(inputSymbols, inputSections),
-                buildSymbolGroup('Event Handlers', eventSymbols)
+                buildSymbolGroup('Properties', propertySymbols, undefined, groupOptions),
+                buildSymbolGroup('Includes', includeSymbols, undefined, groupOptions),
+                buildSymbolGroup('Imports', importSymbols, undefined, groupOptions),
+                buildSymbolGroup('Macros', macroSymbols, undefined, groupOptions),
+                buildInputsGroup(inputSymbols, inputSections, functionRanges),
+                buildSymbolGroup('Event Handlers', eventSymbols, undefined, { functional: true })
             ].filter(Boolean);
 
             // Optional: sort each group's children alphabetically. Effective
@@ -1427,14 +1456,18 @@ function MQLDocumentSymbolProvider() {
                 for (const group of groups) sortSymbolTreeByName(group);
             }
 
-            // Plain symbols first, then the groups. VS Code resolves the symbol
-            // under the cursor (Follow Cursor, breadcrumbs) by taking the FIRST
-            // top-level item whose range contains the position. A group such as
-            // Macros can span most of the file because its children live
-            // everywhere, so it must not shadow the function the cursor is in.
-            // Display order is unaffected: VS Code sorts the Outline by position.
+            // VS Code resolves the symbol under the cursor (Follow Cursor,
+            // breadcrumbs) by taking the FIRST top-level item whose range
+            // contains the position. Order: plain symbols, then compact groups
+            // (their span is just their cluster), then the function-bearing
+            // Event Handlers group, then the scattered groups whose ranges were
+            // cut back to their first child. Display order is unaffected: VS
+            // Code sorts the Outline by position.
             const byPosition = (a, b) => a.range.start.line - b.range.start.line;
-            return [...symbols.sort(byPosition), ...groups.sort(byPosition)];
+            const scattered = groups.filter(g => g.scattered).sort(byPosition);
+            const functional = groups.filter(g => !g.scattered && g.functional).sort(byPosition);
+            const compact = groups.filter(g => !g.scattered && !g.functional).sort(byPosition);
+            return [...symbols.sort(byPosition), ...compact, ...functional, ...scattered];
         }
     };
 }

@@ -30,9 +30,12 @@
 // which swallowed the declaration on the NEXT line. Turn every group line into
 // a unique dummy declaration instead; clang only inserts the missing
 // semicolon and keeps the following declaration intact.
+// MQL4 does not reserve the word `group`, so it stays untouched there.
+#ifndef __MQL4__
 #define _MQl_CAT_(a, b) a##b
 #define _MQl_CAT(a, b) _MQl_CAT_(a, b)
 #define group char const* _MQl_CAT(_mql_input_group_, __COUNTER__) =
+#endif
 
 // MQL5 struct packing syntax: struct NAME pack(n) { ... }
 // Clangd doesn't understand this, so we strip it

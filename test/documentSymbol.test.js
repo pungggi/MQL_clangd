@@ -548,6 +548,38 @@ suite('MQLDocumentSymbolProvider', () => {
         assert.strictEqual(topFunctions(symbols)[0].range.start.line, 1);
     });
 
+    // PR #86 review: event handlers live in a group too, so a scattered Macros
+    // group must not shadow them either.
+    test('a scattered Macros group neither spans nor precedes the event handlers', () => {
+        const lines = ['#define A 1', 'void OnTick() {', '   int local = 1;', '}'];
+        for (let i = 0; i < 40; i++) lines.push('// filler ' + i);
+        lines.push('#define B 2');
+        const doc = makeDocument(lines.join('\n'));
+
+        const symbols = provider.provideDocumentSymbols(doc);
+        const macros = findGroup(symbols, 'Macros');
+        const handlers = findGroup(symbols, 'Event Handlers');
+        assert.ok(macros && handlers);
+        assert.deepStrictEqual([macros.range.start.line, macros.range.end.line], [0, 0],
+            'scattered group is cut back to its first child so it contains nothing else');
+        assert.ok(symbols.indexOf(handlers) < symbols.indexOf(macros), 'handlers are offered before scattered groups');
+        assert.strictEqual(handlers.range.start.line, 1);
+        assert.strictEqual(handlers.range.end.line, 3);
+    });
+
+    test('a #define inside a function body makes the Macros group scattered', () => {
+        const doc = makeDocument([
+            '#define A 1',
+            'void Work() {',
+            '#define INNER 2',
+            '}',
+        ].join('\n'));
+        const symbols = provider.provideDocumentSymbols(doc);
+        const macros = findGroup(symbols, 'Macros');
+        assert.deepStrictEqual([macros.range.start.line, macros.range.end.line], [0, 0]);
+        assert.strictEqual(macros.children.length, 2, 'both macros stay in the group');
+    });
+
     // B2: inputs with user-defined types and the parenthesised attribute form
     test('inputs accept user-defined types and the (name = "...") attribute form', () => {
         const doc = makeDocument([

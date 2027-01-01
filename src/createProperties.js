@@ -598,17 +598,22 @@ const VAR_NEXT_DECL_RE = /^\s*,?\s*([A-Za-z_]\w*)\s*((?:\[[^\]\n]*\])*)\s*([=;,]
 
 /**
  * Blank every brace-enclosed body (function bodies, class/enum bodies, array
- * initializers) with spaces so only file-scope text remains. Offsets and line
- * structure are unchanged, so `lineOf` still reports the real line.
+ * initializers) and every parenthesized region (parameter lists, initializer
+ * expressions) with spaces, so only file-scope declaration text remains.
+ * Offsets and line structure are unchanged, so `lineOf` still reports the
+ * real line.
  */
 function maskBraceBodies(masked) {
     const out = masked.split('');
-    let depth = 0;
+    let braces = 0;
+    let parens = 0;
     for (let i = 0; i < masked.length; i++) {
         const c = masked[i];
-        if (c === '{') { depth++; out[i] = ' '; continue; }
-        if (c === '}') { if (depth > 0) depth--; out[i] = ' '; continue; }
-        if (depth > 0 && c !== '\n') out[i] = ' ';
+        if (c === '{') { braces++; out[i] = ' '; continue; }
+        if (c === '}') { if (braces > 0) braces--; out[i] = ' '; continue; }
+        if (c === '(') { parens++; out[i] = ' '; continue; }
+        if (c === ')') { if (parens > 0) parens--; out[i] = ' '; continue; }
+        if ((braces > 0 || parens > 0) && c !== '\n') out[i] = ' ';
     }
     return out.join('');
 }
@@ -630,6 +635,16 @@ function skipInitializer(masked, from) {
 }
 
 /**
+ * Array dimensions we can repeat in a forward: nothing (`[]`) or a plain
+ * integer literal. A macro or constant used as a bound is not defined yet at
+ * the top of the file where the header is included, so such variables get no
+ * forward at all (clang would reject the declaration).
+ */
+function isPlainDimension(dims) {
+    return dims === '' || dims === '[]' || /^\[\d+\]$/.test(dims);
+}
+
+/**
  * Find every file-scope variable of a built-in type in MQL source and return
  * `{ name, type, dims, line }` for the auto-forwards header.
  *
@@ -639,6 +654,10 @@ function skipInitializer(masked, from) {
  * statement, which also kills Go to Definition for the other names in it.
  * An `extern` declaration fixes that; `-fms-compatibility` (always set by the
  * extension) lets it coexist with a later `static` definition.
+ *
+ * Names declared more than once (for example in `#ifdef __MQL4__ / #else`
+ * branches with different types) get no forward: we cannot know which branch
+ * is active, and a wrong type would make clang reject the header.
  */
 function extractTopLevelVariableDefs(text) {
     const masked = maskCommentsAndStrings(text);
@@ -659,8 +678,11 @@ function extractTopLevelVariableDefs(text) {
 
         // A declaration may list several declarators: `int a, b = 1, c[2];`
         for (;;) {
-            if (!VAR_NAME_KEYWORDS.has(name)) {
-                out.push({ name, type, dims: dims.replace(/\s+/g, ''), line: lineOf(masked, nameIndex) });
+            // Whitespace inside the brackets is dropped: only `[]` and integer
+            // literals pass isPlainDimension, so no tokens can merge.
+            const cleanDims = dims.replace(/\s+/g, '');
+            if (!VAR_NAME_KEYWORDS.has(name) && isPlainDimension(cleanDims)) {
+                out.push({ name, type, dims: cleanDims, line: lineOf(masked, nameIndex) });
             }
             if (sep === '=') {
                 const stop = skipInitializer(top, cursor);
@@ -679,7 +701,11 @@ function extractTopLevelVariableDefs(text) {
             cursor += next[0].length;
         }
     }
-    return out;
+    // Drop names declared more than once (conditional compilation with different
+    // types): a forward with the wrong type would be rejected by clang.
+    const seen = new Map();
+    for (const v of out) seen.set(v.name, (seen.get(v.name) || 0) + 1);
+    return out.filter(v => seen.get(v.name) === 1);
 }
 
 /**
