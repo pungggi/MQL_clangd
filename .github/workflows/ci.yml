@@ -41,6 +41,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node ./test/runTest.js
+      # Real-API tests (no vscode mock): editor event timing of the auto-forwards redirect.
+      - run: node ./test/runIntegration.js
 
   package:
     name: Package VSIX

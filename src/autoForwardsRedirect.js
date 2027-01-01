@@ -19,6 +19,12 @@ const mqlLogger = require('./logger');
 
 const AUTO_FORWARDS_FILE_PATTERN = /[\\/]\.mql-auto-forwards[\\/][^\\/]+\.auto\.mqh$/i;
 const LINE_DIRECTIVE_PATTERN = /^\s*#line\s+(\d+)\s+"([^"]+)"\s*$/;
+/**
+ * VS Code fires `onDidChangeActiveTextEditor` for a freshly opened editor
+ * BEFORE it applies the selection that a navigation (Go to Definition) asked
+ * for, so the cursor must be read one tick later, not inside the event.
+ */
+const REDIRECT_DELAY_MS = 150;
 
 /**
  * Parse a `#line <N> "<path>"` directive.
@@ -106,7 +112,11 @@ function registerAutoForwardsRedirect(context) {
             const wasVisible = visibleBefore.has(editor.document.uri.toString());
             refreshSnapshot();
             if (!shouldRedirectAutoForwards(editor.document.uri.fsPath, wasVisible)) return;
-            redirectEditor(editor).catch(err => mqlLogger.error('MQL Tools: auto-forwards redirect failed', err));
+            // Let VS Code finish placing the cursor before looking at it.
+            setTimeout(() => {
+                if (vscode.window.activeTextEditor !== editor) return;
+                redirectEditor(editor).catch(err => mqlLogger.error('MQL Tools: auto-forwards redirect failed', err));
+            }, REDIRECT_DELAY_MS);
         })
     );
 }
@@ -116,5 +126,6 @@ module.exports = {
     findNearestLineDirective,
     isOnForwardDeclaration,
     shouldRedirectAutoForwards,
-    registerAutoForwardsRedirect
+    registerAutoForwardsRedirect,
+    REDIRECT_DELAY_MS
 };

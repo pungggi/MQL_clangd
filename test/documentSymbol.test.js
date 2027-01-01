@@ -521,6 +521,65 @@ suite('MQLDocumentSymbolProvider', () => {
         assert.strictEqual(topFunctions(symbols).length, 0);
     });
 
+    // Round 2 (reporter feedback on 1.6.0): the return type can be hidden as well
+    test('ShowFunctionReturnTypes=false drops the return type but keeps the parameter list', () => {
+        const doc = makeDocument('string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }');
+        const noType = withConfig({ 'Outline.ShowFunctionReturnTypes': false }, () => provider.provideDocumentSymbols(doc));
+        assert.strictEqual(topFunctions(noType)[0].detail, '(ENUM_TIMEFRAMES tf)');
+        const neither = withConfig({ 'Outline.ShowFunctionReturnTypes': false, 'Outline.ShowFunctionParameters': false }, () => provider.provideDocumentSymbols(doc));
+        assert.strictEqual(topFunctions(neither)[0].detail, '');
+    });
+
+    // Round 2: the Macros group spans the whole file once #define lines live
+    // everywhere; it must not shadow the function the cursor is in.
+    test('plain symbols precede the groups so Follow Cursor finds the enclosing function first', () => {
+        const doc = makeDocument([
+            '#define A 1',
+            'void Work() {',
+            '   int local = 1;',
+            '}',
+            '#define B 2',
+        ].join('\n'));
+        const symbols = provider.provideDocumentSymbols(doc);
+        const names = symbols.map(s => s.name);
+        assert.ok(names.indexOf('Work') < names.indexOf('Macros'), `plain symbols first, got ${names.join(', ')}`);
+        // VS Code sorts the Outline by position itself; the positions stay intact.
+        assert.strictEqual(findGroup(symbols, 'Macros').range.start.line, 0);
+        assert.strictEqual(topFunctions(symbols)[0].range.start.line, 1);
+    });
+
+    // PR #86 review: event handlers live in a group too, so a scattered Macros
+    // group must not shadow them either.
+    test('a scattered Macros group neither spans nor precedes the event handlers', () => {
+        const lines = ['#define A 1', 'void OnTick() {', '   int local = 1;', '}'];
+        for (let i = 0; i < 40; i++) lines.push('// filler ' + i);
+        lines.push('#define B 2');
+        const doc = makeDocument(lines.join('\n'));
+
+        const symbols = provider.provideDocumentSymbols(doc);
+        const macros = findGroup(symbols, 'Macros');
+        const handlers = findGroup(symbols, 'Event Handlers');
+        assert.ok(macros && handlers);
+        assert.deepStrictEqual([macros.range.start.line, macros.range.end.line], [0, 0],
+            'scattered group is cut back to its first child so it contains nothing else');
+        assert.ok(symbols.indexOf(handlers) < symbols.indexOf(macros), 'handlers are offered before scattered groups');
+        assert.strictEqual(handlers.range.start.line, 1);
+        assert.strictEqual(handlers.range.end.line, 3);
+    });
+
+    test('a #define inside a function body makes the Macros group scattered', () => {
+        const doc = makeDocument([
+            '#define A 1',
+            'void Work() {',
+            '#define INNER 2',
+            '}',
+        ].join('\n'));
+        const symbols = provider.provideDocumentSymbols(doc);
+        const macros = findGroup(symbols, 'Macros');
+        assert.deepStrictEqual([macros.range.start.line, macros.range.end.line], [0, 0]);
+        assert.strictEqual(macros.children.length, 2, 'both macros stay in the group');
+    });
+
     // B2: inputs with user-defined types and the parenthesised attribute form
     test('inputs accept user-defined types and the (name = "...") attribute form', () => {
         const doc = makeDocument([

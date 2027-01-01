@@ -292,6 +292,11 @@
                     "default": true,
                     "markdownDescription": "Show each function's parameter list next to its name in the Outline. When off, only the return type is shown, which keeps long signatures from crowding the view."
                 },
+                "mql_tools.Outline.ShowFunctionReturnTypes": {
+                    "type": "boolean",
+                    "default": true,
+                    "markdownDescription": "Show each function's return type next to its name in the Outline. When off, only the parameter list remains; turn off *Show Function Parameters* as well to keep the description column empty."
+                },
                 "mql_tools.Wine.Enabled": {
                     "type": "boolean",
                     "default": false,
@@ -923,7 +928,8 @@
         "lint": "eslint .",
         "pretest": "npm run lint",
         "test": "node ./test/runTest.js",
-        "test:unit": "node ./test/runUnitTests.js"
+        "test:unit": "node ./test/runUnitTests.js",
+        "test:integration": "node ./test/runIntegration.js"
     },
     "devDependencies": {
         "@types/mocha": "^10.0.10",
