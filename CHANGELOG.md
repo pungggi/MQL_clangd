@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.1 (pre-release)
+
+### Features
+
+- **Outline option `mql_tools.Outline.GroupEventHandlers`** (default `true`): turn it off to list `OnInit`, `OnTick` and the other predefined handlers as normal top-level functions instead of one **Event Handlers** group. (refs #83)
+- **Outline option `mql_tools.Outline.ShowFunctionParameters`** (default `true`): turn it off to show only the return type next to each function. (refs #83)
+- **Outline Follow Cursor tip and parameter hint note in the README**: the Outline tracks the function under the cursor once *Follow Cursor* is enabled, and the grey parameter names inside calls are clangd inlay hints, not the Outline. (refs #83)
+
+### Fixes
+
+- **Go to Definition no longer leaves you in `.mql-auto-forwards/*.auto.mqh`**: clangd ignores the `#line` directives when it reports locations, so until its background index covered the entry file, the definition resolved to the generated forward declaration. The extension now follows the nearest `#line` directive when such a file opens and shows the real `.mq4`/`.mq5` source instead. The README no longer claims that clangd honors `#line`. (refs #83)
+- **Outline dropped a `#property` line**: a value-less line such as `#property indicator_chart_window` consumed the newline and swallowed the next `#property` into its value, so 19 properties showed as 18. (refs #83)
+- **Outline missed `input` variables**: inputs of any type (user-defined enums such as `enT3Type`, `ENUM_APPLIED_PRICE`, `ENUM_TIMEFRAMES`) and the `input (name = "...") bool x` attribute form are now listed. (refs #83)
+- **Outline missed functions with non-built-in return types**: `ENUM_TIMEFRAMES StringToTF(string tf){}`, `CFoo* Make()` and user struct return types are now listed. Statements such as `return Foo(x);` are not mistaken for functions. (refs #83)
+- **Outline showed truncated or wrong function parameters**: the parameter list is now read up to the matching parenthesis, so multi-line lists and defaults such as `= (int)true` or `= MathAbs(-1.5)` are complete. (refs #83)
+- **Outline function ranges broke on braces inside strings**: `Print("{")` made a function end too early or too late, which also hurt Follow Cursor and breadcrumbs. Braces in string and char literals are now ignored. (refs #83)
+- **Outline macros**: plain `#define` constants and function-like macros now share one **Macros** group (previously a separate **Macro Functions** group), and indented or `# define` directives are recognized. (refs #83)
+
 ## 1.5.0 (pre-release)
 
 ### Features
