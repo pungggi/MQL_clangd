@@ -588,6 +588,32 @@ const VAR_BASE_TYPES = new Set([
 // with ENUM_ (`int ENUM_STATUS_OK` must stay an int called ENUM_STATUS_OK).
 const VAR_STANDARD_ENUM_TYPE = 'ENUM_[A-Z0-9_]+(?!\\w)';
 
+let standardEnumTypesCache = null;
+
+/**
+ * The ENUM_* types the compat header declares, read once from the shipped
+ * file. Only those may appear in a forward: the header is included before the
+ * auto-forwards, so clang already knows them. An own enum that merely carries
+ * the prefix is not known yet, and with -fms-compatibility clang even
+ * "corrects" a near miss such as ENUM_TIMEFRAME to ENUM_TIMEFRAMES, which
+ * then rejects the real definition (Grok review, PR #87). An empty set when
+ * the header cannot be read keeps those variables without a forward.
+ * @returns {Set<string>}
+ */
+function loadStandardEnumTypes() {
+    if (standardEnumTypesCache) return standardEnumTypesCache;
+    const types = new Set();
+    try {
+        const headerPath = pathModule.join(__dirname, '..', 'files', 'mql_clangd_compat.h');
+        const header = fs.readFileSync(headerPath, 'utf8');
+        for (const m of header.matchAll(/^\s*enum\s+(ENUM_[A-Z0-9_]+)/gm)) types.add(m[1]);
+    } catch {
+        // fall through: no ENUM forwards
+    }
+    standardEnumTypesCache = types;
+    return types;
+}
+
 /** Names that never introduce a variable, whatever follows them. */
 const VAR_NAME_KEYWORDS = new Set([
     ...FUNCTION_LIKE_KEYWORDS,
@@ -668,8 +694,11 @@ function isPlainDimension(dims) {
  * Names declared more than once (for example in `#ifdef __MQL4__ / #else`
  * branches with different types) get no forward: we cannot know which branch
  * is active, and a wrong type would make clang reject the header.
+ * @param {string} text
+ * @param {Set<string>} [standardEnumTypes]  ENUM_* types clang knows (defaults
+ *        to the ones declared by the compat header)
  */
-function extractTopLevelVariableDefs(text) {
+function extractTopLevelVariableDefs(text, standardEnumTypes = loadStandardEnumTypes()) {
     const masked = maskCommentsAndStrings(text);
     const top = maskBraceBodies(masked);
     const out = [];
@@ -678,7 +707,11 @@ function extractTopLevelVariableDefs(text) {
     while ((match = VAR_DECL_RE.exec(top)) !== null) {
         const specTokens = (match[1] || '').trim().split(/\s+/).filter(Boolean);
         const typeTokens = specTokens.filter(t => t !== 'static' && t !== 'sinput' && t !== 'extern' && t !== 'inline');
-        const type = `${typeTokens.join(' ')}${typeTokens.length ? ' ' : ''}${match[2].replace(/\s+/g, '')}`;
+        const baseType = match[2].replace(/\s+/g, '');
+        const type = `${typeTokens.join(' ')}${typeTokens.length ? ' ' : ''}${baseType}`;
+        // An ENUM_* type is only valid in the forward if the compat header
+        // declares it; every declarator of this statement shares the type.
+        const typeKnown = !/^ENUM_/.test(baseType) || standardEnumTypes.has(baseType.replace(/[*&]+$/, ''));
 
         let name = match[3];
         let dims = match[4] || '';
@@ -690,13 +723,13 @@ function extractTopLevelVariableDefs(text) {
         for (;;) {
             // A file-scope prototype (`double Helper(double a, double b);`) looks
             // like a variable once the parameter list is blanked. The function
-            // forwards already cover it, so skip it: in the unmasked text a `(`
-            // follows the name and its dimensions.
-            if (/^\s*(?:\[[^\]\n]*\])*\s*\(/.test(masked.slice(nameIndex + name.length))) break;
+            // forwards already cover it, so that declarator is skipped while the
+            // rest of the statement (`int Helper(int x), scale = 1;`) is kept.
+            const isPrototype = /^\s*(?:\[[^\]\n]*\])*\s*\(/.test(masked.slice(nameIndex + name.length));
             // Whitespace inside the brackets is dropped: only `[]` and integer
             // literals pass isPlainDimension, so no tokens can merge.
             const cleanDims = dims.replace(/\s+/g, '');
-            if (!VAR_NAME_KEYWORDS.has(name) && isPlainDimension(cleanDims)) {
+            if (!isPrototype && typeKnown && !VAR_NAME_KEYWORDS.has(name) && isPlainDimension(cleanDims)) {
                 out.push({ name, type, dims: cleanDims, line: lineOf(masked, nameIndex) });
             }
             if (sep === '=') {

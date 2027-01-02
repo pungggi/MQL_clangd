@@ -1366,7 +1366,11 @@ suite('extractTopLevelVariableDefs', () => {
             'int last = 1;',
             'ENUM_TIMEFRAMES GetTf(string tf);',
             'double Helper(double a, double b);',
-            'int values[(3)];'
+            'int values[(3)];',
+            'int Helper2(int x), scale = 1;',
+            'enum ENUM_TIMEFRAME { TF_M1 };',
+            'ENUM_TIMEFRAME own = TF_M1;',
+            'ENUM_TIMEFRAMES standard = PERIOD_H1;'
         ].join('\n');
         assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
             { name: 'ENUM_STATUS_OK', type: 'int', dims: '', line: 1 },
@@ -1374,7 +1378,9 @@ suite('extractTopLevelVariableDefs', () => {
             { name: 'bar', type: 'int', dims: '', line: 2 },
             { name: 'ENUM_ORDER_TYPE_last', type: 'int', dims: '', line: 3 },
             { name: 'last', type: 'int', dims: '', line: 4 },
-            { name: 'values', type: 'int', dims: '[]', line: 7 }
+            { name: 'values', type: 'int', dims: '[]', line: 7 },
+            { name: 'scale', type: 'int', dims: '', line: 8 },
+            { name: 'standard', type: 'ENUM_TIMEFRAMES', dims: '', line: 11 }
         ]);
     });
 });
