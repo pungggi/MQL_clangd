@@ -28,7 +28,7 @@ const {
     runCompileSuccessAction,
     resolveHeaderCompilePlan
 } = extension;
-const { normalizePath, generatePortableSwitch, safeConfigUpdate, Cpp_prop, CreateProperties } = require('../../src/createProperties');
+const { normalizePath, generatePortableSwitch, safeConfigUpdate, Cpp_prop, CreateProperties, generateAutoForwardsHeader } = require('../../src/createProperties');
 
 suite('Core Logic Unit Tests (Independent)', () => {
 
@@ -660,5 +660,34 @@ suite('buildMetaEditorCmd Tests (Issue #6)', () => {
         // Note: The function normalizes flags to lowercase from the metaEditorFlags array
         assert.strictEqual(result.args[0], '/compile:"C:\\file.mq5"');
         assert.strictEqual(result.args[1], '/log:"C:\\file.log"');
+    });
+});
+
+// Issue #83, fourth report: the header's #line numbers must follow edits. The
+// listener body takes no recursion guard on purpose, so a save made by the
+// extension's own compile flow (internalSaveDepth > 0) refreshes it as well.
+suite('auto-forwards save refresh', () => {
+    test('refreshAutoForwardsAfterSave refreshes an existing entry-point header, also for an extension-initiated save', async () => {
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mql-save-'));
+        try {
+            const main = path.join(base, 'Main.mq5');
+            fs.writeFileSync(main, '// a\n// b\nstring TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n');
+            const outPath = await generateAutoForwardsHeader(main, base);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 3 "'));
+
+            vscodeMock.workspace._workspaceFolderMock = { uri: { fsPath: base } };
+            fs.writeFileSync(main, 'string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n');
+            const refreshed = await extension.refreshAutoForwardsAfterSave({ fileName: main, uri: { fsPath: main } });
+            assert.strictEqual(refreshed, outPath);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 1 "'), '#line follows the edit');
+
+            // Nothing to do for headers or for files outside a workspace.
+            assert.strictEqual(await extension.refreshAutoForwardsAfterSave({ fileName: path.join(base, 'X.mqh'), uri: {} }), null);
+            vscodeMock.workspace._workspaceFolderMock = null;
+            assert.strictEqual(await extension.refreshAutoForwardsAfterSave({ fileName: main, uri: {} }), null);
+        } finally {
+            vscodeMock.workspace._workspaceFolderMock = null;
+            fs.rmSync(base, { recursive: true, force: true });
+        }
     });
 });

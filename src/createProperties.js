@@ -853,35 +853,116 @@ function buildAutoForwardsContent(entryPath, defs, vars = []) {
  * Compares against any existing content and skips the write when unchanged.
  * Avoids mtime churn that would otherwise force a clangd reindex on every
  * `MQL: Create Configuration` invocation even when nothing changed.
+ *
+ * @param {string} entryPath
+ * @param {string} workspacePath
+ * @param {{ onlyIfExists?: boolean }} [options]  with `onlyIfExists` an entry
+ *        point that has no header yet (not part of the configuration) is left
+ *        alone and null is returned; used by the on-save refresh
  */
-async function generateAutoForwardsHeader(entryPath, workspacePath) {
-    try {
-        const buf = await fs.promises.readFile(entryPath);
-        const text = decodeTextBuffer(buf);
-        const defs = extractTopLevelFunctionDefs(text);
-        const vars = extractTopLevelVariableDefs(text);
-
-        const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
-        await fs.promises.mkdir(dir, { recursive: true });
-
-        const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
-        const shortHash = entryPathHash(entryPath).slice(0, 8);
-        const outPath = pathModule.join(dir, `${base}.${shortHash}.auto.mqh`);
-        const content = buildAutoForwardsContent(entryPath, defs, vars);
-
-        let existing = null;
+async function generateAutoForwardsHeader(entryPath, workspacePath, options = {}) {
+    // Serialized per entry point (also against Create Configuration's runs): two
+    // quick saves must not finish out of order and leave stale #line values.
+    return serializeAutoForwardsRefresh(entryPath, async () => {
         try {
-            existing = await fs.promises.readFile(outPath, 'utf8');
-        } catch {
-            // file does not exist yet — fall through to write
+            const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
+            const shortHash = entryPathHash(entryPath).slice(0, 8);
+            const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
+            const outPath = pathModule.join(dir, `${base}.${shortHash}.auto.mqh`);
+
+            let existing = null;
+            try {
+                existing = await fs.promises.readFile(outPath, 'utf8');
+            } catch (err) {
+                // Only a missing file means "no header yet". Any other read error
+                // (a reader holding the file on Windows) must not skip the refresh:
+                // the content is then unknown and the header is rewritten.
+                if (err.code !== 'ENOENT') existing = undefined;
+            }
+            if (existing === null && options.onlyIfExists) return null;
+
+            // Read the entry file only now, after any earlier refresh finished.
+            const buf = await fs.promises.readFile(entryPath);
+            const text = decodeTextBuffer(buf);
+            const defs = extractTopLevelFunctionDefs(text);
+            const vars = extractTopLevelVariableDefs(text);
+
+            await fs.promises.mkdir(dir, { recursive: true });
+
+            const content = buildAutoForwardsContent(entryPath, defs, vars);
+
+            if (existing !== content) {
+                const replaced = await writeHeaderAtomically(outPath, content);
+                // A header that could not be created is reported like the old
+                // writeFile throw, so no compile_commands.json entry ends up with an
+                // -include of a file that does not exist.
+                if (!replaced && existing === null) return null;
+            }
+            return outPath;
+        } catch (err) {
+            mqlLogger.error(`MQL Tools: Failed to generate auto-forwards for ${entryPath}`, err);
+            return null;
         }
-        if (existing !== content) {
-            await fs.promises.writeFile(outPath, content);
+    });
+}
+
+/**
+ * Refreshes in flight per entry point (normalized path), newest last.
+ * @type {Map<string, Promise<unknown>>}
+ */
+const autoForwardsRefreshes = new Map();
+
+/**
+ * Run `task` after every refresh already queued for `entryPath` has finished,
+ * so the header on disk always comes from the refresh that started last.
+ * @param {string} entryPath
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ * @template T
+ */
+function serializeAutoForwardsRefresh(entryPath, task) {
+    const key = normalizePath(entryPath).toLowerCase();
+    const previous = autoForwardsRefreshes.get(key) || Promise.resolve();
+    const current = previous.catch(() => undefined).then(task);
+    autoForwardsRefreshes.set(key, current);
+    current.finally(() => {
+        if (autoForwardsRefreshes.get(key) === current) autoForwardsRefreshes.delete(key);
+    });
+    return current;
+}
+
+/** Rename attempts when the destination is briefly held open (Windows). */
+const RENAME_ATTEMPTS = 5;
+const RENAME_RETRY_MS = 40;
+
+/**
+ * Replace the header without a window in which a reader (clangd watches it)
+ * sees a truncated file: write next to it, then rename over it. On Windows the
+ * rename fails while another process holds the file open, so it is retried a
+ * few times; if it still fails the existing header stays as it is (slightly
+ * stale #line values until the next save) rather than exposing a half-written
+ * file. Never falls back to writing the destination in place.
+ * @param {string} outPath
+ * @param {string} content
+ * @returns {Promise<boolean>} whether the header was replaced
+ */
+async function writeHeaderAtomically(outPath, content) {
+    const tmpPath = `${outPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    try {
+        await fs.promises.writeFile(tmpPath, content);
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await fs.promises.rename(tmpPath, outPath);
+                return true;
+            } catch (err) {
+                if (attempt >= RENAME_ATTEMPTS) throw err;
+                await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+            }
         }
-        return outPath;
     } catch (err) {
-        mqlLogger.error(`MQL Tools: Failed to generate auto-forwards for ${entryPath}`, err);
-        return null;
+        await fs.promises.unlink(tmpPath).catch(() => undefined);
+        mqlLogger.warn(`MQL Tools: auto-forwards header kept unchanged, could not replace ${outPath}`, err);
+        return false;
     }
 }
 
@@ -1846,6 +1927,7 @@ module.exports = {
     stripParamDefaults,
     buildAutoForwardsContent,
     generateAutoForwardsHeader,
+    serializeAutoForwardsRefresh,
     AUTO_FORWARDS_DIR,
     haveIncludesChanged,
     includeSnapshotCache,

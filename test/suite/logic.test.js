@@ -37,6 +37,7 @@ const {
     maskCommentsAndStrings,
     extractTopLevelFunctionDefs,
     extractTopLevelVariableDefs,
+    serializeAutoForwardsRefresh,
     stripParamDefaults
 } = require('../../src/createProperties');
 
@@ -1525,6 +1526,102 @@ suite('buildAutoForwardsContent', () => {
 });
 
 suite('generateAutoForwardsHeader', () => {
+    test('onlyIfExists leaves unknown entry points alone and refreshes known ones after edits (issue #83, fourth report)', async () => {
+        const { base, cleanup } = makeTmpProject({
+            'Main.mq5': '// filler\n// filler\nstring TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n',
+            'Other.mq5': 'void Nope() {}\n'
+        });
+        try {
+            const main = path.join(base, 'Main.mq5');
+            const other = path.join(base, 'Other.mq5');
+
+            // Not part of the configuration yet: nothing is created.
+            assert.strictEqual(await generateAutoForwardsHeader(other, base, { onlyIfExists: true }), null);
+            assert.ok(!fs.existsSync(path.join(base, AUTO_FORWARDS_DIR)));
+
+            const outPath = await generateAutoForwardsHeader(main, base);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 3 "'));
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(outPath)).filter(f => /\.auto\.mqh$/.test(f)).length, 1);
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(outPath)).filter(f => f.endsWith('.tmp')), [], 'no temp file is left behind');
+
+            // Two lines removed above the definition: the refresh moves the #line.
+            fs.writeFileSync(main, 'string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n');
+            assert.strictEqual(await generateAutoForwardsHeader(main, base, { onlyIfExists: true }), outPath);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 1 "'));
+        } finally { cleanup(); }
+    });
+
+    test('serializeAutoForwardsRefresh runs refreshes of one entry point in start order (CodeRabbit, PR #88)', async () => {
+        const order = [];
+        const slow = serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => {
+            await new Promise(r => setTimeout(r, 40));
+            order.push('slow');
+        });
+        const quick = serializeAutoForwardsRefresh('c:\\ws\\main.mq5', async () => { order.push('quick'); });
+        await Promise.all([slow, quick]);
+        assert.deepStrictEqual(order, ['slow', 'quick'], 'the later refresh waits for the earlier one');
+
+        // A failed refresh must not block the next one.
+        await serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => { throw new Error('boom'); }).catch(() => undefined);
+        const after = await serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => 'ok');
+        assert.strictEqual(after, 'ok');
+    });
+
+    test('two overlapping refreshes of one entry point end with the last started one (Grok review, PR #88)', async () => {
+        const { base, cleanup } = makeTmpProject({ 'Main.mq5': '// a\nstring A() { return "a"; }\n' });
+        try {
+            const main = path.join(base, 'Main.mq5');
+            const first = generateAutoForwardsHeader(main, base);
+            fs.writeFileSync(main, '// a\n// b\n// c\nstring B() { return "b"; }\n');
+            const second = generateAutoForwardsHeader(main, base);
+            const [p1, p2] = await Promise.all([first, second]);
+            assert.strictEqual(p1, p2, 'both refreshes target the same header');
+            const content = fs.readFileSync(p2, 'utf8');
+            assert.ok(content.includes('string B();'), 'the header reflects the second read');
+            assert.ok(!content.includes('string A();'));
+        } finally { cleanup(); }
+    });
+
+    test('a failed replacement reports a missing header, keeps an existing one, and an unreadable header is still refreshed (Grok review, PR #88)', async () => {
+        const { base, cleanup } = makeTmpProject({ 'Main.mq5': '// a\nstring A() { return "a"; }\n' });
+        const realRename = fs.promises.rename;
+        const realReadFile = fs.promises.readFile;
+        const eperm = () => Object.assign(new Error('EPERM: another process holds the file'), { code: 'EPERM' });
+        try {
+            const main = path.join(base, 'Main.mq5');
+
+            // Rename keeps failing while no header exists: reported like the old throw.
+            fs.promises.rename = async () => { throw eperm(); };
+            assert.strictEqual(await generateAutoForwardsHeader(main, base), null);
+            assert.deepStrictEqual(fs.readdirSync(path.join(base, AUTO_FORWARDS_DIR)).filter(f => !f.endsWith('.tmp')), []);
+
+            // Rename works again: the header is created.
+            fs.promises.rename = realRename;
+            const outPath = await generateAutoForwardsHeader(main, base);
+            const good = fs.readFileSync(outPath, 'utf8');
+
+            // Rename fails on an existing header: the old header is kept, the path still returned.
+            fs.writeFileSync(main, '// a\n// b\nstring A() { return "a"; }\n');
+            fs.promises.rename = async () => { throw eperm(); };
+            assert.strictEqual(await generateAutoForwardsHeader(main, base), outPath);
+            assert.strictEqual(fs.readFileSync(outPath, 'utf8'), good, 'existing header untouched');
+            assert.deepStrictEqual(fs.readdirSync(path.join(base, AUTO_FORWARDS_DIR)).filter(f => f.endsWith('.tmp')), []);
+
+            // The header cannot be read (held open on Windows, EBUSY): not treated as missing.
+            fs.promises.rename = realRename;
+            fs.promises.readFile = async (p, enc) => {
+                if (typeof p === 'string' && p === outPath) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+                return realReadFile(p, enc);
+            };
+            assert.strictEqual(await generateAutoForwardsHeader(main, base, { onlyIfExists: true }), outPath);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 3 "'), 'refreshed despite the read error');
+        } finally {
+            fs.promises.rename = realRename;
+            fs.promises.readFile = realReadFile;
+            cleanup();
+        }
+    });
+
     test('writes a file at <workspace>/.mql-auto-forwards/<basename>.<hash>.auto.mqh', async () => {
         const { base, cleanup } = makeTmpProject({
             'Experts/SMC.mq5': 'void trigger_Forward() {}\nvoid changeTimeframe(int tf) {}\n'
