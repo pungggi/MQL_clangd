@@ -853,9 +853,27 @@ function buildAutoForwardsContent(entryPath, defs, vars = []) {
  * Compares against any existing content and skips the write when unchanged.
  * Avoids mtime churn that would otherwise force a clangd reindex on every
  * `MQL: Create Configuration` invocation even when nothing changed.
+ *
+ * @param {string} entryPath
+ * @param {string} workspacePath
+ * @param {{ onlyIfExists?: boolean }} [options]  with `onlyIfExists` an entry
+ *        point that has no header yet (not part of the configuration) is left
+ *        alone and null is returned; used by the on-save refresh
  */
-async function generateAutoForwardsHeader(entryPath, workspacePath) {
+async function generateAutoForwardsHeader(entryPath, workspacePath, options = {}) {
     try {
+        const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
+        const shortHash = entryPathHash(entryPath).slice(0, 8);
+        const outPath = pathModule.join(workspacePath, AUTO_FORWARDS_DIR, `${base}.${shortHash}.auto.mqh`);
+
+        let existing = null;
+        try {
+            existing = await fs.promises.readFile(outPath, 'utf8');
+        } catch {
+            // file does not exist yet — fall through to write
+        }
+        if (existing === null && options.onlyIfExists) return null;
+
         const buf = await fs.promises.readFile(entryPath);
         const text = decodeTextBuffer(buf);
         const defs = extractTopLevelFunctionDefs(text);
@@ -864,17 +882,8 @@ async function generateAutoForwardsHeader(entryPath, workspacePath) {
         const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
         await fs.promises.mkdir(dir, { recursive: true });
 
-        const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
-        const shortHash = entryPathHash(entryPath).slice(0, 8);
-        const outPath = pathModule.join(dir, `${base}.${shortHash}.auto.mqh`);
         const content = buildAutoForwardsContent(entryPath, defs, vars);
 
-        let existing = null;
-        try {
-            existing = await fs.promises.readFile(outPath, 'utf8');
-        } catch {
-            // file does not exist yet — fall through to write
-        }
         if (existing !== content) {
             await fs.promises.writeFile(outPath, content);
         }

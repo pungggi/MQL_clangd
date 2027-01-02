@@ -1525,6 +1525,29 @@ suite('buildAutoForwardsContent', () => {
 });
 
 suite('generateAutoForwardsHeader', () => {
+    test('onlyIfExists leaves unknown entry points alone and refreshes known ones after edits (issue #83, fourth report)', async () => {
+        const { base, cleanup } = makeTmpProject({
+            'Main.mq5': '// filler\n// filler\nstring TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n',
+            'Other.mq5': 'void Nope() {}\n'
+        });
+        try {
+            const main = path.join(base, 'Main.mq5');
+            const other = path.join(base, 'Other.mq5');
+
+            // Not part of the configuration yet: nothing is created.
+            assert.strictEqual(await generateAutoForwardsHeader(other, base, { onlyIfExists: true }), null);
+            assert.ok(!fs.existsSync(path.join(base, AUTO_FORWARDS_DIR)));
+
+            const outPath = await generateAutoForwardsHeader(main, base);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 3 "'));
+
+            // Two lines removed above the definition: the refresh moves the #line.
+            fs.writeFileSync(main, 'string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n');
+            assert.strictEqual(await generateAutoForwardsHeader(main, base, { onlyIfExists: true }), outPath);
+            assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 1 "'));
+        } finally { cleanup(); }
+    });
+
     test('writes a file at <workspace>/.mql-auto-forwards/<basename>.<hash>.auto.mqh', async () => {
         const { base, cleanup } = makeTmpProject({
             'Experts/SMC.mq5': 'void trigger_Forward() {}\nvoid changeTimeframe(int tf) {}\n'

@@ -46,7 +46,7 @@ const { registerLightweightDiagnostics } = require('./lightweightDiagnostics');
 const { registerAutoForwardsRedirect } = require('./autoForwardsRedirect');
 const { sweepDbgBuildArtifacts } = require('./tempSweep');
 const unresolvedSymbolWatcher = require('./unresolvedSymbolWatcher');
-const { CreateProperties, generatePortableSwitch, resolvePathRelativeToWorkspace, haveIncludesChanged } = require('./createProperties');
+const { CreateProperties, generatePortableSwitch, resolvePathRelativeToWorkspace, haveIncludesChanged, generateAutoForwardsHeader } = require('./createProperties');
 const { decodeTextBuffer } = require('./textDecoding');
 const { resolveCompileTargets, setCompileTargets, resetCompileTargets, markIndexDirty, getCompileTargets } = require('./compileTargetResolver');
 const {
@@ -2423,6 +2423,20 @@ function activate(context) {
         } catch (err) {
             mqlLogger.error('MQL Tools: Failed to auto-regenerate compile_commands.json', err);
         }
+    }));
+
+    // Keep the auto-forwards header of an entry point in step with the file.
+    // Its #line numbers point at the real definitions and the Go to Definition
+    // redirect follows them, so a header from an old configuration would jump
+    // to the wrong line after edits. One scan, written only on change, and
+    // deliberately independent of MinimalMode: it affects navigation only.
+    context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (document) => {
+        if (internalSaveDepth > 0) return;
+        const ext = pathModule.extname(document.fileName).toLowerCase();
+        if (ext !== '.mq4' && ext !== '.mq5') return;
+        const folder = vscode.workspace.getWorkspaceFolder && vscode.workspace.getWorkspaceFolder(document.uri);
+        if (!folder) return;
+        await generateAutoForwardsHeader(document.fileName, folder.uri.fsPath, { onlyIfExists: true });
     }));
 
     // React immediately when MinimalMode is toggled on: cancel pending

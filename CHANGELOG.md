@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.4
+
+### Fixes
+
+- **Go to Definition jumped to the wrong line after editing the file**: the generated auto-forwards header was only refreshed by *MQL: Create Configuration*, so its `#line` numbers lagged behind the source. Saving an entry-point `.mq4`/`.mq5` now refreshes its header (one scan, written only on change, also in Minimal Mode). (refs #83)
+
 ## 1.6.3
 
 ### Fixes
