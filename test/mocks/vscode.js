@@ -157,6 +157,11 @@ module.exports = {
             };
         },
         workspaceFolders: [],
+        // Allow tests to simulate the folder a saved document belongs to
+        _workspaceFolderMock: null,
+        getWorkspaceFolder: function () {
+            return this._workspaceFolderMock || null;
+        },
         findFiles: () => Promise.resolve([]),
         fs: {
             stat: () => Promise.resolve({ type: 1 }),

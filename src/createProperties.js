@@ -924,22 +924,38 @@ function serializeAutoForwardsRefresh(entryPath, task) {
     return current;
 }
 
+/** Rename attempts when the destination is briefly held open (Windows). */
+const RENAME_ATTEMPTS = 5;
+const RENAME_RETRY_MS = 40;
+
 /**
  * Replace the header without a window in which a reader (clangd watches it)
- * sees a truncated file: write next to it, then rename over it. On Windows a
- * rename can fail while another process holds the file open; the direct write
- * is then the lesser evil compared to no update at all.
+ * sees a truncated file: write next to it, then rename over it. On Windows the
+ * rename fails while another process holds the file open, so it is retried a
+ * few times; if it still fails the existing header stays as it is (slightly
+ * stale #line values until the next save) rather than exposing a half-written
+ * file. Never falls back to writing the destination in place.
  * @param {string} outPath
  * @param {string} content
+ * @returns {Promise<boolean>} whether the header was replaced
  */
 async function writeHeaderAtomically(outPath, content) {
     const tmpPath = `${outPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
     try {
         await fs.promises.writeFile(tmpPath, content);
-        await fs.promises.rename(tmpPath, outPath);
-    } catch {
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await fs.promises.rename(tmpPath, outPath);
+                return true;
+            } catch (err) {
+                if (attempt >= RENAME_ATTEMPTS) throw err;
+                await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+            }
+        }
+    } catch (err) {
         await fs.promises.unlink(tmpPath).catch(() => undefined);
-        await fs.promises.writeFile(outPath, content);
+        mqlLogger.warn(`MQL Tools: auto-forwards header kept unchanged, could not replace ${outPath}`, err);
+        return false;
     }
 }
 

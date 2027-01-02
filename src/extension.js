@@ -2432,13 +2432,7 @@ function activate(context) {
     // deliberately independent of MinimalMode: it affects navigation only.
     // No internalSaveDepth guard here: a compile saves the document itself, and
     // this refresh starts no compile, so there is nothing to recurse into.
-    context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (document) => {
-        const ext = pathModule.extname(document.fileName).toLowerCase();
-        if (ext !== '.mq4' && ext !== '.mq5') return;
-        const folder = vscode.workspace.getWorkspaceFolder && vscode.workspace.getWorkspaceFolder(document.uri);
-        if (!folder) return;
-        await generateAutoForwardsHeader(document.fileName, folder.uri.fsPath, { onlyIfExists: true });
-    }));
+    context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(refreshAutoForwardsAfterSave));
 
     // React immediately when MinimalMode is toggled on: cancel pending
     // background timers and clear existing MetaEditor diagnostics.
@@ -2489,9 +2483,26 @@ function deactivate() {
 }
 
 
+/**
+ * Body of the save listener that keeps an entry point's auto-forwards header
+ * in step with the file (see the listener in activate). Takes no recursion
+ * guard on purpose: a compile saves the document itself, and refreshing the
+ * header starts no compile. Exported for tests.
+ * @param {import('vscode').TextDocument} document
+ * @returns {Promise<string|null>} the refreshed header path, null when nothing applies
+ */
+async function refreshAutoForwardsAfterSave(document) {
+    const ext = pathModule.extname(document.fileName).toLowerCase();
+    if (ext !== '.mq4' && ext !== '.mq5') return null;
+    const folder = vscode.workspace.getWorkspaceFolder && vscode.workspace.getWorkspaceFolder(document.uri);
+    if (!folder) return null;
+    return generateAutoForwardsHeader(document.fileName, folder.uri.fsPath, { onlyIfExists: true });
+}
+
 module.exports = {
     activate,
     deactivate,
+    refreshAutoForwardsAfterSave,
     replaceLog,
     tf,
     extractPropertyVersion,
