@@ -100,8 +100,11 @@ async function redirectEditor(editor) {
 /**
  * Register the listeners that perform the redirect.
  * @param {import('vscode').ExtensionContext} context
+ * @param {{ fallbackDelayMs?: number }} [options]  tests raise the fallback delay
+ *        to tell the selection-driven redirect apart from the timer
  */
-function registerAutoForwardsRedirect(context) {
+function registerAutoForwardsRedirect(context, options = {}) {
+    const fallbackDelayMs = options.fallbackDelayMs !== undefined ? options.fallbackDelayMs : REDIRECT_DELAY_MS;
     const uriKeys = () => new Set(vscode.window.visibleTextEditors.map(e => e.document.uri.toString()));
     let visibleBefore = uriKeys();
     // Snapshot one tick later so the comparison does not depend on whether VS Code
@@ -139,7 +142,7 @@ function registerAutoForwardsRedirect(context) {
             setTimeout(() => {
                 attempt(editor);
                 if (pending.get(editor.document.uri.toString()) === editor) pending.delete(editor.document.uri.toString());
-            }, REDIRECT_DELAY_MS);
+            }, fallbackDelayMs);
         })
     );
 }
