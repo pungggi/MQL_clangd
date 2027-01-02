@@ -568,15 +568,23 @@ const VAR_SPEC_KEYWORDS = new Set([
 
 /**
  * Built-in MQL types whose file-scope variables get an `extern` forward in the
- * auto-forwards header. User types (enums, classes, structs) are deliberately
- * left out: they are declared later in the file or in included headers, and a
- * forward naming a type clang does not know yet would make it reject the
- * declaration (and every one after it in the header).
+ * auto-forwards header (plus the standard ENUM_* types, see below). User types
+ * (own enums, classes, structs) are deliberately left out: they are declared
+ * later in the file or in included headers, and a forward naming a type clang
+ * does not know yet would make it reject the declaration (and every one after
+ * it in the header).
  */
 const VAR_BASE_TYPES = new Set([
     'bool', 'char', 'uchar', 'short', 'ushort', 'int', 'uint', 'long', 'ulong',
     'float', 'double', 'string', 'datetime', 'color'
 ]);
+
+// Standard MQL enums (ENUM_TIMEFRAMES, ENUM_APPLIED_PRICE, ...) follow the
+// ENUM_ prefix and are declared by the compat header, so clang knows them
+// before the file starts. A user enum that happens to carry that prefix is not
+// known yet; clang then reports one error for the forward and moves on, which
+// leaves the variable exactly where it was without a forward.
+const VAR_STANDARD_ENUM_TYPE = 'ENUM_[A-Z0-9_]+';
 
 /** Names that never introduce a variable, whatever follows them. */
 const VAR_NAME_KEYWORDS = new Set([
@@ -588,7 +596,7 @@ const VAR_NAME_KEYWORDS = new Set([
 const VAR_DECL_RE = new RegExp(
     '^[ \\t]*'
     + `((?:(?:${[...VAR_SPEC_KEYWORDS].join('|')})\\s+)*)`   // 1: specifiers / qualifiers
-    + `((?:${[...VAR_BASE_TYPES].join('|')})\\s*(?:[*&]\\s*)?)+` // 2: base type(s)
+    + `((?:(?:${[...VAR_BASE_TYPES].join('|')})|${VAR_STANDARD_ENUM_TYPE})\\s*(?:[*&]\\s*)?)+` // 2: base type(s)
     + '([A-Za-z_]\\w*)'                                     // 3: name
     + '\\s*((?:\\[[^\\]\\n]*\\])*)'                          // 4: array dimensions
     + '\\s*([=;,])',                                         // 5: what follows

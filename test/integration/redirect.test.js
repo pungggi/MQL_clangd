@@ -52,12 +52,14 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
 
     test('navigation onto a forward declaration opens the real source at the recorded line', async () => {
         // Observed in this host: when onDidChangeActiveTextEditor fires, the
-        // selection is still at line 0; VS Code applies it one tick later.
-        const editor = await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
+        // selection is still at line 0; VS Code applies it one tick later and
+        // the redirect reacts to that selection event.
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
             preview: true,
             selection: new vscode.Range(3, 7, 3, 13)
         });
-        assert.strictEqual(norm(editor.document.uri.fsPath), norm(forwardsPath), 'the generated file opens first');
+        const immediate = vscode.window.activeTextEditor && norm(vscode.window.activeTextEditor.document.uri.fsPath) === norm(realPath);
+        console.log(`[redirect] real source active right after showTextDocument resolved: ${immediate}`);
         await sleep(REDIRECT_DELAY_MS * 4);
 
         const active = vscode.window.activeTextEditor;
@@ -65,6 +67,8 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
         assert.strictEqual(norm(active.document.uri.fsPath), norm(realPath),
             'the real source replaces the generated file, got ' + active.document.uri.fsPath);
         assert.strictEqual(active.selection.active.line, 2, 'cursor on the #line target (3 -> index 2)');
+        assert.ok(!vscode.window.visibleTextEditors.some(e => norm(e.document.uri.fsPath) === norm(forwardsPath)),
+            'the generated file is no longer visible (its preview tab was replaced)');
     });
 
     test('opening the generated file at the top leaves it open', async () => {

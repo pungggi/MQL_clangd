@@ -1345,6 +1345,18 @@ suite('extractTopLevelVariableDefs', () => {
             { name: 'fixed', type: 'int', dims: '[3]', line: 7 }
         ]);
     });
+
+    test('forwards standard ENUM_* typed globals but not user enums (issue #83, third report)', () => {
+        const src = [
+            'static ENUM_TIMEFRAMES tfsPer[21] = { PERIOD_M1, PERIOD_H1 };',
+            'ENUM_APPLIED_PRICE price = PRICE_TYPICAL;',
+            'enT3Type ownArr[2] = { t3_tillson };'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'tfsPer', type: 'ENUM_TIMEFRAMES', dims: '[21]', line: 1 },
+            { name: 'price', type: 'ENUM_APPLIED_PRICE', dims: '', line: 2 }
+        ]);
+    });
 });
 
 suite('extractTopLevelFunctionDefs', () => {
