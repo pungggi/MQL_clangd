@@ -1345,6 +1345,59 @@ suite('extractTopLevelVariableDefs', () => {
             { name: 'fixed', type: 'int', dims: '[3]', line: 7 }
         ]);
     });
+
+    test('forwards standard ENUM_* typed globals but not user enums (issue #83, third report)', () => {
+        const src = [
+            'static ENUM_TIMEFRAMES tfsPer[21] = { PERIOD_M1, PERIOD_H1 };',
+            'ENUM_APPLIED_PRICE price = PRICE_TYPICAL;',
+            'enT3Type ownArr[2] = { t3_tillson };'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'tfsPer', type: 'ENUM_TIMEFRAMES', dims: '[21]', line: 1 },
+            { name: 'price', type: 'ENUM_APPLIED_PRICE', dims: '', line: 2 }
+        ]);
+    });
+
+    test('a variable name starting with ENUM_ stays an int, and prototypes are not variables (Grok review of PR #87)', () => {
+        const src = [
+            'int ENUM_STATUS_OK = 0;',
+            'int ENUM_FOO, bar = 1;',
+            'int ENUM_ORDER_TYPE_last = 0;',
+            'int last = 1;',
+            'ENUM_TIMEFRAMES GetTf(string tf);',
+            'double Helper(double a, double b);',
+            'int values[(3)];',
+            'int Helper2(int x), scale = 1;',
+            'enum ENUM_TIMEFRAME { TF_M1 };',
+            'ENUM_TIMEFRAME own = TF_M1;',
+            'ENUM_TIMEFRAMES standard = PERIOD_H1;'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'ENUM_STATUS_OK', type: 'int', dims: '', line: 1 },
+            { name: 'ENUM_FOO', type: 'int', dims: '', line: 2 },
+            { name: 'bar', type: 'int', dims: '', line: 2 },
+            { name: 'ENUM_ORDER_TYPE_last', type: 'int', dims: '', line: 3 },
+            { name: 'last', type: 'int', dims: '', line: 4 },
+            { name: 'values', type: 'int', dims: '[]', line: 7 },
+            { name: 'scale', type: 'int', dims: '', line: 8 },
+            { name: 'standard', type: 'ENUM_TIMEFRAMES', dims: '', line: 11 }
+        ]);
+    });
+
+    test('a name declared with a standard and an own enum type in #ifdef branches gets no forward (CodeRabbit, PR #87)', () => {
+        const src = [
+            '#ifdef __MQL5__',
+            'ENUM_TIMEFRAMES mode = PERIOD_H1;',
+            '#else',
+            'ENUM_CUSTOM mode = X;',
+            '#endif',
+            'ENUM_CUSTOM own = X;',
+            'ENUM_TIMEFRAMES ok = PERIOD_H1;'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'ok', type: 'ENUM_TIMEFRAMES', dims: '', line: 7 }
+        ]);
+    });
 });
 
 suite('extractTopLevelFunctionDefs', () => {

@@ -22,9 +22,11 @@ const LINE_DIRECTIVE_PATTERN = /^\s*#line\s+(\d+)\s+"([^"]+)"\s*$/;
 /**
  * VS Code fires `onDidChangeActiveTextEditor` for a freshly opened editor
  * BEFORE it applies the selection that a navigation (Go to Definition) asked
- * for, so the cursor must be read one tick later, not inside the event.
+ * for, so the cursor must not be read inside that event. The selection event
+ * that follows is used to redirect at once; this timer is only the fallback
+ * for an editor that opens without one.
  */
-const REDIRECT_DELAY_MS = 150;
+const REDIRECT_DELAY_MS = 300;
 
 /**
  * Parse a `#line <N> "<path>"` directive.
@@ -79,9 +81,9 @@ async function redirectEditor(editor) {
     const { document, selection, viewColumn } = editor;
     const lineText = i => document.lineAt(i).text;
     // Only the declaration line counts: an intentional open starts at line 0.
-    if (!isOnForwardDeclaration(lineText, selection.active.line)) return;
+    if (!isOnForwardDeclaration(lineText, selection.active.line)) return false;
     const directive = parseLineDirective(lineText(selection.active.line - 1));
-    if (!directive || AUTO_FORWARDS_FILE_PATTERN.test(directive.path)) return;
+    if (!directive || AUTO_FORWARDS_FILE_PATTERN.test(directive.path)) return false;
 
     const targetLine = directive.line - 1;
     // Leave the generated file's cursor at the top: VS Code restores the last view
@@ -92,31 +94,55 @@ async function redirectEditor(editor) {
         preview: true,
         selection: new vscode.Range(targetLine, selection.active.character, targetLine, selection.active.character)
     });
+    return true;
 }
 
 /**
  * Register the listeners that perform the redirect.
  * @param {import('vscode').ExtensionContext} context
+ * @param {{ fallbackDelayMs?: number }} [options]  tests raise the fallback delay
+ *        to tell the selection-driven redirect apart from the timer
  */
-function registerAutoForwardsRedirect(context) {
+function registerAutoForwardsRedirect(context, options = {}) {
+    const fallbackDelayMs = options.fallbackDelayMs !== undefined ? options.fallbackDelayMs : REDIRECT_DELAY_MS;
     const uriKeys = () => new Set(vscode.window.visibleTextEditors.map(e => e.document.uri.toString()));
     let visibleBefore = uriKeys();
     // Snapshot one tick later so the comparison does not depend on whether VS Code
     // fires the "visible" or the "active" event first for a newly opened editor.
     const refreshSnapshot = () => setTimeout(() => { visibleBefore = uriKeys(); }, 0);
 
+    // Editors that just became active and wait for VS Code to place the cursor.
+    const pending = new Map();
+    const attempt = editor => {
+        const key = editor.document.uri.toString();
+        // Only the active editor is redirected: a late selection event for a file
+        // the user has already left must not pull the focus back.
+        if (pending.get(key) !== editor || vscode.window.activeTextEditor !== editor) return;
+        redirectEditor(editor)
+            .then(redirected => { if (redirected && pending.get(key) === editor) pending.delete(key); })
+            .catch(err => mqlLogger.error('MQL Tools: auto-forwards redirect failed', err));
+    };
+
     context.subscriptions.push(
         vscode.window.onDidChangeVisibleTextEditors(refreshSnapshot),
+        vscode.window.onDidChangeTextEditorSelection(event => {
+            // VS Code places the navigation cursor right after opening the editor.
+            // Reacting here is faster than any timer, so the generated file is
+            // replaced before it is ever painted (no flash, see issue #83).
+            if (pending.size > 0) attempt(event.textEditor);
+        }),
         vscode.window.onDidChangeActiveTextEditor(editor => {
             if (!editor) return;
             const wasVisible = visibleBefore.has(editor.document.uri.toString());
             refreshSnapshot();
             if (!shouldRedirectAutoForwards(editor.document.uri.fsPath, wasVisible)) return;
-            // Let VS Code finish placing the cursor before looking at it.
+            pending.set(editor.document.uri.toString(), editor);
+            // Remove only our own entry: a newer navigation into the same file may
+            // have replaced it in the meantime and must keep its pending state.
             setTimeout(() => {
-                if (vscode.window.activeTextEditor !== editor) return;
-                redirectEditor(editor).catch(err => mqlLogger.error('MQL Tools: auto-forwards redirect failed', err));
-            }, REDIRECT_DELAY_MS);
+                attempt(editor);
+                if (pending.get(editor.document.uri.toString()) === editor) pending.delete(editor.document.uri.toString());
+            }, fallbackDelayMs);
         })
     );
 }

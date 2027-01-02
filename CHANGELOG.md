@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.3
+
+### Fixes
+
+- **Go to Definition flashed the generated `.auto.mqh` before showing the source**: the redirect now reacts to the cursor placement that follows the navigation instead of a timer, so the generated file is normally replaced before it is painted. (refs #83)
+- **Globals of a standard `ENUM_*` type did not resolve above their definition** (for example `ENUM_TIMEFRAMES tfsPer[21]` used in an earlier function): they now get an `extern` forward like the built-in types. (refs #83)
+
 ## 1.6.2
 
 ### Features

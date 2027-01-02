@@ -8,6 +8,9 @@ const { registerAutoForwardsRedirect, REDIRECT_DELAY_MS } = require('../../src/a
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const norm = p => path.normalize(p).toLowerCase();
+// The production fallback is REDIRECT_DELAY_MS (300 ms); the test raises it so
+// it can tell the selection-driven redirect from the timer path.
+const FALLBACK_MS_FOR_TEST = 5000;
 
 // Regression for issue #83 (second report): Ctrl+LMB still opened the generated
 // .auto.mqh. The active-editor event fires before VS Code has placed the cursor
@@ -37,7 +40,7 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
             '#endif',
             ''
         ].join('\n'));
-        registerAutoForwardsRedirect({ subscriptions });
+        registerAutoForwardsRedirect({ subscriptions }, { fallbackDelayMs: FALLBACK_MS_FOR_TEST });
     });
 
     setup(async () => {
@@ -52,27 +55,51 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
 
     test('navigation onto a forward declaration opens the real source at the recorded line', async () => {
         // Observed in this host: when onDidChangeActiveTextEditor fires, the
-        // selection is still at line 0; VS Code applies it one tick later.
-        const editor = await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
+        // selection is still at line 0; VS Code applies it one tick later and
+        // the redirect reacts to that selection event.
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
             preview: true,
             selection: new vscode.Range(3, 7, 3, 13)
         });
-        assert.strictEqual(norm(editor.document.uri.fsPath), norm(forwardsPath), 'the generated file opens first');
-        await sleep(REDIRECT_DELAY_MS * 4);
+        const immediate = vscode.window.activeTextEditor && norm(vscode.window.activeTextEditor.document.uri.fsPath) === norm(realPath);
+        console.log(`[redirect] real source active right after showTextDocument resolved: ${immediate}`);
+        // The redirect must come from the selection event, not from the fallback
+        // timer: otherwise the generated file is painted first (the flash from
+        // issue #83). The fallback is raised to FALLBACK_MS_FOR_TEST here, so a
+        // redirect that arrives well before it proves the selection path. CI
+        // runners open the first editor slowly, hence polling instead of a
+        // fixed sleep.
+        const startedAt = Date.now();
+        let redirectedAfterMs = -1;
+        for (let i = 0; i < 100 && redirectedAfterMs < 0; i++) {
+            await sleep(20);
+            const a = vscode.window.activeTextEditor;
+            if (a && norm(a.document.uri.fsPath) === norm(realPath)) redirectedAfterMs = Date.now() - startedAt;
+        }
+        console.log(`[redirect] real source active after ${redirectedAfterMs} ms (fallback ${FALLBACK_MS_FOR_TEST} ms)`);
+        assert.ok(redirectedAfterMs >= 0, 'the real source became active');
+        assert.ok(redirectedAfterMs < FALLBACK_MS_FOR_TEST - 1000,
+            `redirect took ${redirectedAfterMs} ms; the selection-driven path must beat the ${FALLBACK_MS_FOR_TEST} ms fallback`);
+        await sleep(REDIRECT_DELAY_MS);
 
         const active = vscode.window.activeTextEditor;
         assert.ok(active, 'an editor is active');
         assert.strictEqual(norm(active.document.uri.fsPath), norm(realPath),
             'the real source replaces the generated file, got ' + active.document.uri.fsPath);
         assert.strictEqual(active.selection.active.line, 2, 'cursor on the #line target (3 -> index 2)');
+        assert.ok(!vscode.window.visibleTextEditors.some(e => norm(e.document.uri.fsPath) === norm(forwardsPath)),
+            'the generated file is no longer visible (its preview tab was replaced)');
     });
 
-    test('opening the generated file at the top leaves it open', async () => {
+    test('opening the generated file at the top leaves it open, including via the fallback', async function () {
+        // Wait past the configured fallback so this covers the timer path as well
+        // as the selection path (CodeRabbit, PR #87).
+        this.timeout(FALLBACK_MS_FOR_TEST + 10000);
         await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
             preview: false,
             selection: new vscode.Range(0, 0, 0, 0)
         });
-        await sleep(REDIRECT_DELAY_MS * 4);
+        await sleep(FALLBACK_MS_FOR_TEST + 500);
         const active = vscode.window.activeTextEditor;
         assert.strictEqual(norm(active.document.uri.fsPath), norm(forwardsPath), 'no redirect for an intentional open');
     });
