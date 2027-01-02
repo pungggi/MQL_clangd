@@ -729,8 +729,12 @@ function extractTopLevelVariableDefs(text, standardEnumTypes = loadStandardEnumT
             // Whitespace inside the brackets is dropped: only `[]` and integer
             // literals pass isPlainDimension, so no tokens can merge.
             const cleanDims = dims.replace(/\s+/g, '');
-            if (!isPrototype && typeKnown && !VAR_NAME_KEYWORDS.has(name) && isPlainDimension(cleanDims)) {
-                out.push({ name, type, dims: cleanDims, line: lineOf(masked, nameIndex) });
+            if (!isPrototype && !VAR_NAME_KEYWORDS.has(name) && isPlainDimension(cleanDims)) {
+                // Every eligible declarator counts for the duplicate check below,
+                // also one with an unknown ENUM type: `#ifdef` branches may declare
+                // the same name with a standard and an own enum type, and the
+                // standard one must then not be forwarded either.
+                out.push({ name, type, dims: cleanDims, line: lineOf(masked, nameIndex), typeKnown });
             }
             if (sep === '=') {
                 const stop = skipInitializer(top, cursor);
@@ -750,10 +754,13 @@ function extractTopLevelVariableDefs(text, standardEnumTypes = loadStandardEnumT
         }
     }
     // Drop names declared more than once (conditional compilation with different
-    // types): a forward with the wrong type would be rejected by clang.
+    // types): a forward with the wrong type would be rejected by clang. Then
+    // drop the declarations whose ENUM type the compat header does not declare.
     const seen = new Map();
     for (const v of out) seen.set(v.name, (seen.get(v.name) || 0) + 1);
-    return out.filter(v => seen.get(v.name) === 1);
+    const result = out.filter(v => v.typeKnown && seen.get(v.name) === 1);
+    for (const v of result) delete v.typeKnown;
+    return result;
 }
 
 /**

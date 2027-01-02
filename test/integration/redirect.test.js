@@ -91,12 +91,15 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
             'the generated file is no longer visible (its preview tab was replaced)');
     });
 
-    test('opening the generated file at the top leaves it open', async () => {
+    test('opening the generated file at the top leaves it open, including via the fallback', async function () {
+        // Wait past the configured fallback so this covers the timer path as well
+        // as the selection path (CodeRabbit, PR #87).
+        this.timeout(FALLBACK_MS_FOR_TEST + 10000);
         await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
             preview: false,
             selection: new vscode.Range(0, 0, 0, 0)
         });
-        await sleep(REDIRECT_DELAY_MS * 4);
+        await sleep(FALLBACK_MS_FOR_TEST + 500);
         const active = vscode.window.activeTextEditor;
         assert.strictEqual(norm(active.document.uri.fsPath), norm(forwardsPath), 'no redirect for an intentional open');
     });

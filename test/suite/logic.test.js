@@ -1383,6 +1383,21 @@ suite('extractTopLevelVariableDefs', () => {
             { name: 'standard', type: 'ENUM_TIMEFRAMES', dims: '', line: 11 }
         ]);
     });
+
+    test('a name declared with a standard and an own enum type in #ifdef branches gets no forward (CodeRabbit, PR #87)', () => {
+        const src = [
+            '#ifdef __MQL5__',
+            'ENUM_TIMEFRAMES mode = PERIOD_H1;',
+            '#else',
+            'ENUM_CUSTOM mode = X;',
+            '#endif',
+            'ENUM_CUSTOM own = X;',
+            'ENUM_TIMEFRAMES ok = PERIOD_H1;'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'ok', type: 'ENUM_TIMEFRAMES', dims: '', line: 7 }
+        ]);
+    });
 });
 
 suite('extractTopLevelFunctionDefs', () => {
