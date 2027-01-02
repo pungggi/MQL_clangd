@@ -37,6 +37,7 @@ const {
     maskCommentsAndStrings,
     extractTopLevelFunctionDefs,
     extractTopLevelVariableDefs,
+    serializeAutoForwardsRefresh,
     stripParamDefaults
 } = require('../../src/createProperties');
 
@@ -1540,12 +1541,30 @@ suite('generateAutoForwardsHeader', () => {
 
             const outPath = await generateAutoForwardsHeader(main, base);
             assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 3 "'));
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(outPath)).filter(f => /\.auto\.mqh$/.test(f)).length, 1);
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(outPath)).filter(f => f.endsWith('.tmp')), [], 'no temp file is left behind');
 
             // Two lines removed above the definition: the refresh moves the #line.
             fs.writeFileSync(main, 'string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }\n');
             assert.strictEqual(await generateAutoForwardsHeader(main, base, { onlyIfExists: true }), outPath);
             assert.ok(fs.readFileSync(outPath, 'utf8').includes('#line 1 "'));
         } finally { cleanup(); }
+    });
+
+    test('serializeAutoForwardsRefresh runs refreshes of one entry point in start order (CodeRabbit, PR #88)', async () => {
+        const order = [];
+        const slow = serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => {
+            await new Promise(r => setTimeout(r, 40));
+            order.push('slow');
+        });
+        const quick = serializeAutoForwardsRefresh('c:\\ws\\main.mq5', async () => { order.push('quick'); });
+        await Promise.all([slow, quick]);
+        assert.deepStrictEqual(order, ['slow', 'quick'], 'the later refresh waits for the earlier one');
+
+        // A failed refresh must not block the next one.
+        await serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => { throw new Error('boom'); }).catch(() => undefined);
+        const after = await serializeAutoForwardsRefresh('C:/ws/Main.mq5', async () => 'ok');
+        assert.strictEqual(after, 'ok');
     });
 
     test('writes a file at <workspace>/.mql-auto-forwards/<basename>.<hash>.auto.mqh', async () => {

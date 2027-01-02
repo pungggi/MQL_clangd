@@ -861,36 +861,85 @@ function buildAutoForwardsContent(entryPath, defs, vars = []) {
  *        alone and null is returned; used by the on-save refresh
  */
 async function generateAutoForwardsHeader(entryPath, workspacePath, options = {}) {
-    try {
-        const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
-        const shortHash = entryPathHash(entryPath).slice(0, 8);
-        const outPath = pathModule.join(workspacePath, AUTO_FORWARDS_DIR, `${base}.${shortHash}.auto.mqh`);
-
-        let existing = null;
+    // Serialized per entry point (also against Create Configuration's runs): two
+    // quick saves must not finish out of order and leave stale #line values.
+    return serializeAutoForwardsRefresh(entryPath, async () => {
         try {
-            existing = await fs.promises.readFile(outPath, 'utf8');
-        } catch {
-            // file does not exist yet — fall through to write
+            const base = pathModule.basename(entryPath, pathModule.extname(entryPath));
+            const shortHash = entryPathHash(entryPath).slice(0, 8);
+            const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
+            const outPath = pathModule.join(dir, `${base}.${shortHash}.auto.mqh`);
+
+            let existing = null;
+            try {
+                existing = await fs.promises.readFile(outPath, 'utf8');
+            } catch {
+                // file does not exist yet — fall through to write
+            }
+            if (existing === null && options.onlyIfExists) return null;
+
+            // Read the entry file only now, after any earlier refresh finished.
+            const buf = await fs.promises.readFile(entryPath);
+            const text = decodeTextBuffer(buf);
+            const defs = extractTopLevelFunctionDefs(text);
+            const vars = extractTopLevelVariableDefs(text);
+
+            await fs.promises.mkdir(dir, { recursive: true });
+
+            const content = buildAutoForwardsContent(entryPath, defs, vars);
+
+            if (existing !== content) {
+                await writeHeaderAtomically(outPath, content);
+            }
+            return outPath;
+        } catch (err) {
+            mqlLogger.error(`MQL Tools: Failed to generate auto-forwards for ${entryPath}`, err);
+            return null;
         }
-        if (existing === null && options.onlyIfExists) return null;
+    });
+}
 
-        const buf = await fs.promises.readFile(entryPath);
-        const text = decodeTextBuffer(buf);
-        const defs = extractTopLevelFunctionDefs(text);
-        const vars = extractTopLevelVariableDefs(text);
+/**
+ * Refreshes in flight per entry point (normalized path), newest last.
+ * @type {Map<string, Promise<unknown>>}
+ */
+const autoForwardsRefreshes = new Map();
 
-        const dir = pathModule.join(workspacePath, AUTO_FORWARDS_DIR);
-        await fs.promises.mkdir(dir, { recursive: true });
+/**
+ * Run `task` after every refresh already queued for `entryPath` has finished,
+ * so the header on disk always comes from the refresh that started last.
+ * @param {string} entryPath
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ * @template T
+ */
+function serializeAutoForwardsRefresh(entryPath, task) {
+    const key = normalizePath(entryPath).toLowerCase();
+    const previous = autoForwardsRefreshes.get(key) || Promise.resolve();
+    const current = previous.catch(() => undefined).then(task);
+    autoForwardsRefreshes.set(key, current);
+    current.finally(() => {
+        if (autoForwardsRefreshes.get(key) === current) autoForwardsRefreshes.delete(key);
+    });
+    return current;
+}
 
-        const content = buildAutoForwardsContent(entryPath, defs, vars);
-
-        if (existing !== content) {
-            await fs.promises.writeFile(outPath, content);
-        }
-        return outPath;
-    } catch (err) {
-        mqlLogger.error(`MQL Tools: Failed to generate auto-forwards for ${entryPath}`, err);
-        return null;
+/**
+ * Replace the header without a window in which a reader (clangd watches it)
+ * sees a truncated file: write next to it, then rename over it. On Windows a
+ * rename can fail while another process holds the file open; the direct write
+ * is then the lesser evil compared to no update at all.
+ * @param {string} outPath
+ * @param {string} content
+ */
+async function writeHeaderAtomically(outPath, content) {
+    const tmpPath = `${outPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+    try {
+        await fs.promises.writeFile(tmpPath, content);
+        await fs.promises.rename(tmpPath, outPath);
+    } catch {
+        await fs.promises.unlink(tmpPath).catch(() => undefined);
+        await fs.promises.writeFile(outPath, content);
     }
 }
 
@@ -1855,6 +1904,7 @@ module.exports = {
     stripParamDefaults,
     buildAutoForwardsContent,
     generateAutoForwardsHeader,
+    serializeAutoForwardsRefresh,
     AUTO_FORWARDS_DIR,
     haveIncludesChanged,
     includeSnapshotCache,

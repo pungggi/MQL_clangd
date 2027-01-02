@@ -2430,8 +2430,9 @@ function activate(context) {
     // redirect follows them, so a header from an old configuration would jump
     // to the wrong line after edits. One scan, written only on change, and
     // deliberately independent of MinimalMode: it affects navigation only.
+    // No internalSaveDepth guard here: a compile saves the document itself, and
+    // this refresh starts no compile, so there is nothing to recurse into.
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(async (document) => {
-        if (internalSaveDepth > 0) return;
         const ext = pathModule.extname(document.fileName).toLowerCase();
         if (ext !== '.mq4' && ext !== '.mq5') return;
         const folder = vscode.workspace.getWorkspaceFolder && vscode.workspace.getWorkspaceFolder(document.uri);
