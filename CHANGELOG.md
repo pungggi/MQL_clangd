@@ -4,7 +4,7 @@
 
 ### Fixes
 
-- **Go to Definition jumped to the wrong line after editing the file**: the generated auto-forwards header was only refreshed by *MQL: Create Configuration*, so its `#line` numbers lagged behind the source. Saving an entry-point `.mq4`/`.mq5` now refreshes its header (one scan, written only on change, also in Minimal Mode). (refs #83)
+- **Go to Definition jumped to the wrong line after editing the file**: the generated auto-forwards header was only refreshed by *MQL: Create Configuration* and by `#include` regeneration (never in Minimal Mode), so its `#line` numbers lagged behind the source after edits. Two fixes: saving an entry-point `.mq4`/`.mq5` now refreshes its header (one scan, written atomically only on change, also in Minimal Mode), and while the file is open the redirect looks the definition up in the editor buffer, so even unsaved edits land on the right line. (refs #83)
 
 ## 1.6.3
 

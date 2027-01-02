@@ -91,6 +91,33 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
             'the generated file is no longer visible (its preview tab was replaced)');
     });
 
+    test('the target line comes from the open buffer, so unsaved edits land correctly (Grok review, PR #88)', async function () {
+        this.timeout(20000);
+        // Open the real file and move the definition down two lines WITHOUT saving:
+        // the header on disk still says '#line 3'.
+        const real = await vscode.window.showTextDocument(vscode.Uri.file(realPath), { preview: false });
+        const applied = await real.edit(edit => edit.insert(new vscode.Position(0, 0), '// added later\n// added later\n'));
+        assert.ok(applied && real.document.lineAt(0).text === '// added later', 'buffer is edited');
+        assert.ok(real.document.isDirty, 'buffer is edited but unsaved');
+
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), {
+            preview: true,
+            selection: new vscode.Range(3, 7, 3, 13)
+        });
+        let active = null;
+        for (let i = 0; i < 100 && !(active && norm(active.document.uri.fsPath) === norm(realPath)); i++) {
+            await sleep(20);
+            active = vscode.window.activeTextEditor;
+        }
+        assert.ok(active && norm(active.document.uri.fsPath) === norm(realPath), 'redirected to the real source');
+        assert.strictEqual(active.selection.active.line, 4,
+            'Helper is now on line 5 (index 4) in the buffer, not on the stale #line 3 (index 2)');
+        assert.ok(active.document.isDirty, 'the buffer was never saved');
+
+        // Leave the fixture clean for the next test: revert instead of saving.
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+    });
+
     test('opening the generated file at the top leaves it open, including via the fallback', async function () {
         // Wait past the configured fallback so this covers the timer path as well
         // as the selection path (CodeRabbit, PR #87).

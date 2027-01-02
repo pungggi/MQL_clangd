@@ -16,6 +16,7 @@
  */
 const vscode = require('vscode');
 const mqlLogger = require('./logger');
+const { extractTopLevelFunctionDefs, extractTopLevelVariableDefs } = require('./createProperties');
 
 const AUTO_FORWARDS_FILE_PATTERN = /[\\/]\.mql-auto-forwards[\\/][^\\/]+\.auto\.mqh$/i;
 const LINE_DIRECTIVE_PATTERN = /^\s*#line\s+(\d+)\s+"([^"]+)"\s*$/;
@@ -66,6 +67,32 @@ function isOnForwardDeclaration(getLineText, line) {
     return line >= 1 && parseLineDirective(getLineText(line - 1)) !== null;
 }
 
+/** Name in a generated forward: `ret name(params);` or `extern type name[4];`. */
+const FORWARD_NAME_RE = /^(?:extern\s+)?[A-Za-z_]\w*[\s\*&]+([A-Za-z_]\w*)\s*(?:\(|\[|;)/;
+
+/**
+ * Name of the symbol a generated forward declares, or null.
+ * @param {string} lineText
+ * @returns {string|null}
+ */
+function parseForwardName(lineText) {
+    const match = FORWARD_NAME_RE.exec(lineText || '');
+    return match ? match[1] : null;
+}
+
+/**
+ * Line (1-based) where `name` is defined in `text`, or null. Uses the same
+ * extractors that build the header, so a stale header does not matter.
+ * @param {string} name
+ * @param {string} text
+ * @returns {number|null}
+ */
+function findDefinitionLine(name, text) {
+    const def = extractTopLevelFunctionDefs(text).find(d => d.name === name)
+        || extractTopLevelVariableDefs(text).find(v => v.name === name);
+    return def ? def.line : null;
+}
+
 /**
  * Redirect only when a generated forwards file was just opened. A file that
  * was already visible is left alone so users can still inspect it on purpose.
@@ -85,7 +112,12 @@ async function redirectEditor(editor) {
     const directive = parseLineDirective(lineText(selection.active.line - 1));
     if (!directive || AUTO_FORWARDS_FILE_PATTERN.test(directive.path)) return false;
 
-    const targetLine = directive.line - 1;
+    // The header is refreshed on save, but the user may have edited the real
+    // file since (autoSave is off by default). When that file is open, its
+    // buffer is the truth: look the definition up there by name and only fall
+    // back to the #line number when it is not open or the name is not found.
+    const targetLine = resolveTargetLine(lineText(selection.active.line), directive);
+
     // Leave the generated file's cursor at the top: VS Code restores the last view
     // state on reopen, and a restored declaration position would redirect again.
     editor.selection = new vscode.Selection(0, 0, 0, 0);
@@ -96,6 +128,32 @@ async function redirectEditor(editor) {
     });
     return true;
 }
+
+/**
+ * 0-based target line for a forward declaration line.
+ * @param {string} declarationLine  text of the forward in the generated header
+ * @param {{ line: number, path: string }} directive  the #line above it
+ * @returns {number}
+ */
+function resolveTargetLine(declarationLine, directive) {
+    const fallback = directive.line - 1;
+    const name = parseForwardName(declarationLine);
+    if (!name) return fallback;
+    const open = (vscode.workspace.textDocuments || []).find(d =>
+        d.uri && d.uri.fsPath && AUTO_FORWARDS_SAME_PATH(d.uri.fsPath, directive.path));
+    if (!open) return fallback;
+    const found = findDefinitionLine(name, open.getText());
+    return found ? found - 1 : fallback;
+}
+
+const AUTO_FORWARDS_SAME_PATH = (a, b) => {
+    // The header records forward slashes (normalizePath); uri.fsPath on Windows
+    // has backslashes and may differ in drive-letter case.
+    const norm = p => p.replace(/\\/g, '/');
+    return process.platform === 'win32'
+        ? norm(a).toLowerCase() === norm(b).toLowerCase()
+        : norm(a) === norm(b);
+};
 
 /**
  * Register the listeners that perform the redirect.
@@ -151,6 +209,8 @@ module.exports = {
     parseLineDirective,
     findNearestLineDirective,
     isOnForwardDeclaration,
+    parseForwardName,
+    findDefinitionLine,
     shouldRedirectAutoForwards,
     registerAutoForwardsRedirect,
     REDIRECT_DELAY_MS

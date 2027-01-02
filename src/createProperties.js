@@ -873,8 +873,11 @@ async function generateAutoForwardsHeader(entryPath, workspacePath, options = {}
             let existing = null;
             try {
                 existing = await fs.promises.readFile(outPath, 'utf8');
-            } catch {
-                // file does not exist yet — fall through to write
+            } catch (err) {
+                // Only a missing file means "no header yet". Any other read error
+                // (a reader holding the file on Windows) must not skip the refresh:
+                // the content is then unknown and the header is rewritten.
+                if (err.code !== 'ENOENT') existing = undefined;
             }
             if (existing === null && options.onlyIfExists) return null;
 
@@ -889,7 +892,11 @@ async function generateAutoForwardsHeader(entryPath, workspacePath, options = {}
             const content = buildAutoForwardsContent(entryPath, defs, vars);
 
             if (existing !== content) {
-                await writeHeaderAtomically(outPath, content);
+                const replaced = await writeHeaderAtomically(outPath, content);
+                // A header that could not be created is reported like the old
+                // writeFile throw, so no compile_commands.json entry ends up with an
+                // -include of a file that does not exist.
+                if (!replaced && existing === null) return null;
             }
             return outPath;
         } catch (err) {

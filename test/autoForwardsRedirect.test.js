@@ -4,6 +4,8 @@ const {
     parseLineDirective,
     findNearestLineDirective,
     isOnForwardDeclaration,
+    parseForwardName,
+    findDefinitionLine,
     shouldRedirectAutoForwards
 } = require('../src/autoForwardsRedirect');
 
@@ -80,5 +82,29 @@ suite('autoForwardsRedirect', () => {
         assert.strictEqual(shouldRedirectAutoForwards('C:\\ws\\Main.mq5', false), false);
         assert.strictEqual(shouldRedirectAutoForwards('C:\\ws\\Include\\Util.mqh', false), false);
         assert.strictEqual(shouldRedirectAutoForwards('C:\\ws\\other\\Main.auto.mqh', false), false);
+    });
+
+    // Grok review, PR #88: the header may be older than the open buffer, so the
+    // redirect resolves the definition in the buffer by name.
+    test('parseForwardName reads the symbol name from both forward forms', () => {
+        assert.strictEqual(parseForwardName('string TFToString(ENUM_TIMEFRAMES tf);'), 'TFToString');
+        assert.strictEqual(parseForwardName('extern int tfsSecs[21];'), 'tfsSecs');
+        assert.strictEqual(parseForwardName('extern ENUM_TIMEFRAMES tfsPer[21];'), 'tfsPer');
+        assert.strictEqual(parseForwardName('CFoo* Make(int x);'), 'Make');
+        assert.strictEqual(parseForwardName('#line 3 "C:/ws/Main.mq5"'), null);
+        assert.strictEqual(parseForwardName(''), null);
+    });
+
+    test('findDefinitionLine locates functions and variables in a buffer, ignoring stale #line numbers', () => {
+        const text = [
+            '// added later',
+            '// added later',
+            'int counter = 0;',
+            'string TFToString(ENUM_TIMEFRAMES tf) { return "x"; }',
+            'extern int tfsSecs[21];'
+        ].join('\n');
+        assert.strictEqual(findDefinitionLine('TFToString', text), 4);
+        assert.strictEqual(findDefinitionLine('counter', text), 3);
+        assert.strictEqual(findDefinitionLine('Unknown', text), null);
     });
 });
