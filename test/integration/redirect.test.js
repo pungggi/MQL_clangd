@@ -60,6 +60,13 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
         });
         const immediate = vscode.window.activeTextEditor && norm(vscode.window.activeTextEditor.document.uri.fsPath) === norm(realPath);
         console.log(`[redirect] real source active right after showTextDocument resolved: ${immediate}`);
+        // The redirect must come from the selection event, not from the fallback
+        // timer: otherwise the generated file is painted first (the flash from
+        // issue #83). So it has to be done well before REDIRECT_DELAY_MS.
+        await sleep(REDIRECT_DELAY_MS / 2);
+        const early = vscode.window.activeTextEditor;
+        assert.ok(early && norm(early.document.uri.fsPath) === norm(realPath),
+            'the real source is active before the fallback timer fires, got ' + (early && early.document.uri.fsPath));
         await sleep(REDIRECT_DELAY_MS * 4);
 
         const active = vscode.window.activeTextEditor;

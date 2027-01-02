@@ -112,9 +112,11 @@ function registerAutoForwardsRedirect(context) {
     const pending = new Map();
     const attempt = editor => {
         const key = editor.document.uri.toString();
-        if (pending.get(key) !== editor) return;
+        // Only the active editor is redirected: a late selection event for a file
+        // the user has already left must not pull the focus back.
+        if (pending.get(key) !== editor || vscode.window.activeTextEditor !== editor) return;
         redirectEditor(editor)
-            .then(redirected => { if (redirected) pending.delete(key); })
+            .then(redirected => { if (redirected && pending.get(key) === editor) pending.delete(key); })
             .catch(err => mqlLogger.error('MQL Tools: auto-forwards redirect failed', err));
     };
 
@@ -132,7 +134,12 @@ function registerAutoForwardsRedirect(context) {
             refreshSnapshot();
             if (!shouldRedirectAutoForwards(editor.document.uri.fsPath, wasVisible)) return;
             pending.set(editor.document.uri.toString(), editor);
-            setTimeout(() => { attempt(editor); pending.delete(editor.document.uri.toString()); }, REDIRECT_DELAY_MS);
+            // Remove only our own entry: a newer navigation into the same file may
+            // have replaced it in the meantime and must keep its pending state.
+            setTimeout(() => {
+                attempt(editor);
+                if (pending.get(editor.document.uri.toString()) === editor) pending.delete(editor.document.uri.toString());
+            }, REDIRECT_DELAY_MS);
         })
     );
 }

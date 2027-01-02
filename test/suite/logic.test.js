@@ -1357,6 +1357,26 @@ suite('extractTopLevelVariableDefs', () => {
             { name: 'price', type: 'ENUM_APPLIED_PRICE', dims: '', line: 2 }
         ]);
     });
+
+    test('a variable name starting with ENUM_ stays an int, and prototypes are not variables (Grok review of PR #87)', () => {
+        const src = [
+            'int ENUM_STATUS_OK = 0;',
+            'int ENUM_FOO, bar = 1;',
+            'int ENUM_ORDER_TYPE_last = 0;',
+            'int last = 1;',
+            'ENUM_TIMEFRAMES GetTf(string tf);',
+            'double Helper(double a, double b);',
+            'int values[(3)];'
+        ].join('\n');
+        assert.deepStrictEqual(extractTopLevelVariableDefs(src), [
+            { name: 'ENUM_STATUS_OK', type: 'int', dims: '', line: 1 },
+            { name: 'ENUM_FOO', type: 'int', dims: '', line: 2 },
+            { name: 'bar', type: 'int', dims: '', line: 2 },
+            { name: 'ENUM_ORDER_TYPE_last', type: 'int', dims: '', line: 3 },
+            { name: 'last', type: 'int', dims: '', line: 4 },
+            { name: 'values', type: 'int', dims: '[]', line: 7 }
+        ]);
+    });
 });
 
 suite('extractTopLevelFunctionDefs', () => {

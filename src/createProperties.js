@@ -584,7 +584,9 @@ const VAR_BASE_TYPES = new Set([
 // before the file starts. A user enum that happens to carry that prefix is not
 // known yet; clang then reports one error for the forward and moves on, which
 // leaves the variable exactly where it was without a forward.
-const VAR_STANDARD_ENUM_TYPE = 'ENUM_[A-Z0-9_]+';
+// The lookahead keeps the type from swallowing a variable name that starts
+// with ENUM_ (`int ENUM_STATUS_OK` must stay an int called ENUM_STATUS_OK).
+const VAR_STANDARD_ENUM_TYPE = 'ENUM_[A-Z0-9_]+(?!\\w)';
 
 /** Names that never introduce a variable, whatever follows them. */
 const VAR_NAME_KEYWORDS = new Set([
@@ -686,6 +688,11 @@ function extractTopLevelVariableDefs(text) {
 
         // A declaration may list several declarators: `int a, b = 1, c[2];`
         for (;;) {
+            // A file-scope prototype (`double Helper(double a, double b);`) looks
+            // like a variable once the parameter list is blanked. The function
+            // forwards already cover it, so skip it: in the unmasked text a `(`
+            // follows the name and its dimensions.
+            if (/^\s*(?:\[[^\]\n]*\])*\s*\(/.test(masked.slice(nameIndex + name.length))) break;
             // Whitespace inside the brackets is dropped: only `[]` and integer
             // literals pass isPlainDimension, so no tokens can merge.
             const cleanDims = dims.replace(/\s+/g, '');
