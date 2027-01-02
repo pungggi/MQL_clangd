@@ -82,7 +82,7 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
             `redirect took ${redirectedAfterMs} ms; the selection-driven path must beat the ${FALLBACK_MS_FOR_TEST} ms fallback`);
         await sleep(REDIRECT_DELAY_MS);
 
-        const active = vscode.window.activeTextEditor;
+        const active = await waitForLine(2);
         assert.ok(active, 'an editor is active');
         assert.strictEqual(norm(active.document.uri.fsPath), norm(realPath),
             'the real source replaces the generated file, got ' + active.document.uri.fsPath);
@@ -104,11 +104,7 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
             preview: true,
             selection: new vscode.Range(3, 7, 3, 13)
         });
-        let active = null;
-        for (let i = 0; i < 100 && !(active && norm(active.document.uri.fsPath) === norm(realPath)); i++) {
-            await sleep(20);
-            active = vscode.window.activeTextEditor;
-        }
+        const active = await waitForLine(4);
         assert.ok(active && norm(active.document.uri.fsPath) === norm(realPath), 'redirected to the real source');
         assert.strictEqual(active.selection.active.line, 4,
             'Helper is now on line 5 (index 4) in the buffer, not on the stale #line 3 (index 2)');
@@ -134,6 +130,17 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
         }
         return a;
     };
+    // VS Code makes the editor active first and applies the requested selection a
+    // tick later (slow runners): wait for the cursor line before asserting it.
+    const waitForLine = async line => {
+        let a = null;
+        for (let i = 0; i < 200; i++) {
+            a = vscode.window.activeTextEditor;
+            if (a && norm(a.document.uri.fsPath) === norm(realPath) && a.selection.active.line === line) return a;
+            await sleep(20);
+        }
+        return a;
+    };
 
     // Fourth report on #83 (screenshots): the .auto.mqh stayed open as a tab next
     // to the source. Two causes, both covered here: the file opened as a regular
@@ -142,7 +149,7 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
     test('a generated file opened as a regular tab is closed after the redirect', async function () {
         this.timeout(20000);
         await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), { selection: new vscode.Range(3, 7, 3, 13) });
-        const active = await waitForRedirect();
+        const active = await waitForLine(2);
         assert.ok(active && norm(active.document.uri.fsPath) === norm(realPath), 'redirected to the real source');
         assert.strictEqual(active.selection.active.line, 2);
         for (let i = 0; i < 50 && tabFor(forwardsPath); i++) await sleep(20);
