@@ -5,6 +5,7 @@ const {
     findNearestLineDirective,
     isOnForwardDeclaration,
     parseForwardName,
+    parseForwardParamCount,
     findDefinitionLine,
     shouldRedirectAutoForwards
 } = require('../src/autoForwardsRedirect');
@@ -74,8 +75,12 @@ suite('autoForwardsRedirect', () => {
         assert.strictEqual(shouldRedirectAutoForwards('/home/u/ws/.mql-auto-forwards/A.1234abcd.auto.mqh', false), true);
     });
 
-    test('shouldRedirectAutoForwards leaves an already visible forwards file alone', () => {
-        assert.strictEqual(shouldRedirectAutoForwards(FORWARDS_PATH, true), false);
+    test('shouldRedirectAutoForwards does not depend on the file being already open (issue #83, fourth report)', () => {
+        // A leftover .auto.mqh tab must not swallow the next navigation: whether
+        // the file was visible is irrelevant, only the cursor position decides
+        // (an intentional open starts at line 0).
+        assert.strictEqual(shouldRedirectAutoForwards(FORWARDS_PATH, true), true);
+        assert.strictEqual(shouldRedirectAutoForwards('/home/u/ws/.mql-auto-forwards/A.1234abcd.auto.mqh', true), true);
     });
 
     test('shouldRedirectAutoForwards ignores regular sources', () => {
@@ -106,5 +111,25 @@ suite('autoForwardsRedirect', () => {
         assert.strictEqual(findDefinitionLine('TFToString', text), 4);
         assert.strictEqual(findDefinitionLine('counter', text), 3);
         assert.strictEqual(findDefinitionLine('Unknown', text), null);
+    });
+
+    test('parseForwardParamCount and overload-aware findDefinitionLine pick the matching overload', () => {
+        assert.strictEqual(parseForwardParamCount('string TFToString(ENUM_TIMEFRAMES tf);'), 1);
+        assert.strictEqual(parseForwardParamCount('double Helper(double a, double b);'), 2);
+        assert.strictEqual(parseForwardParamCount('void OnInit();'), 0);
+        assert.strictEqual(parseForwardParamCount('int MathMax(int a = f(1, 2), int b = (int)true);'), 2);
+        assert.strictEqual(parseForwardParamCount('extern int tfsSecs[21];'), null);
+        assert.strictEqual(parseForwardParamCount('#line 3 "x"'), null);
+
+        const text = [
+            'string TFToString(ENUM_TIMEFRAMES tf) { return "a"; }',
+            'string TFToString(int index, string fallback) { return "b"; }',
+            'string TFToString() { return "c"; }'
+        ].join('\n');
+        assert.strictEqual(findDefinitionLine('TFToString', text, 2), 2);
+        assert.strictEqual(findDefinitionLine('TFToString', text, 0), 3);
+        assert.strictEqual(findDefinitionLine('TFToString', text, 1), 1);
+        assert.strictEqual(findDefinitionLine('TFToString', text, 7), 1, 'unknown arity falls back to the first definition');
+        assert.strictEqual(findDefinitionLine('TFToString', text), 1);
     });
 });

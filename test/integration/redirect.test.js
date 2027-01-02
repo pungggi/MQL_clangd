@@ -118,6 +118,53 @@ suite('autoForwardsRedirect in a real VS Code host', () => {
         await vscode.commands.executeCommand('workbench.action.files.revert');
     });
 
+    const tabFor = p => {
+        for (const g of vscode.window.tabGroups.all) {
+            for (const t of g.tabs) {
+                if (t.input && t.input.uri && norm(t.input.uri.fsPath) === norm(p)) return t;
+            }
+        }
+        return undefined;
+    };
+    const waitForRedirect = async () => {
+        let a = null;
+        for (let i = 0; i < 200 && !(a && norm(a.document.uri.fsPath) === norm(realPath)); i++) {
+            await sleep(20);
+            a = vscode.window.activeTextEditor;
+        }
+        return a;
+    };
+
+    // Fourth report on #83 (screenshots): the .auto.mqh stayed open as a tab next
+    // to the source. Two causes, both covered here: the file opened as a regular
+    // tab (editor preview disabled) was not replaced, and a file that was already
+    // open suppressed the redirect entirely.
+    test('a generated file opened as a regular tab is closed after the redirect', async function () {
+        this.timeout(20000);
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), { selection: new vscode.Range(3, 7, 3, 13) });
+        const active = await waitForRedirect();
+        assert.ok(active && norm(active.document.uri.fsPath) === norm(realPath), 'redirected to the real source');
+        assert.strictEqual(active.selection.active.line, 2);
+        for (let i = 0; i < 50 && tabFor(forwardsPath); i++) await sleep(20);
+        assert.strictEqual(tabFor(forwardsPath), undefined, 'no tab of the generated file is left');
+    });
+
+    test('a generated file that is already open as a tab still redirects the next navigation and is closed', async function () {
+        this.timeout(20000);
+        // Left over from an older version: open as a regular tab, cursor at the top.
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), { preview: false, selection: new vscode.Range(0, 0, 0, 0) });
+        await sleep(REDIRECT_DELAY_MS * 2);
+        assert.ok(tabFor(forwardsPath), 'the generated file is open as a tab');
+
+        // Go to Definition into that already visible file.
+        await vscode.window.showTextDocument(vscode.Uri.file(forwardsPath), { selection: new vscode.Range(3, 7, 3, 13) });
+        const active = await waitForRedirect();
+        assert.ok(active && norm(active.document.uri.fsPath) === norm(realPath),
+            'redirected although the file was already open, got ' + (active && active.document.uri.fsPath));
+        for (let i = 0; i < 50 && tabFor(forwardsPath); i++) await sleep(20);
+        assert.strictEqual(tabFor(forwardsPath), undefined, 'the leftover tab is closed');
+    });
+
     test('opening the generated file at the top leaves it open, including via the fallback', async function () {
         // Wait past the configured fallback so this covers the timer path as well
         // as the selection path (CodeRabbit, PR #87).

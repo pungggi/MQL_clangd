@@ -4,6 +4,7 @@
 
 ### Fixes
 
+- **The generated `.auto.mqh` stayed open as a tab next to the source** (seen in the #83 screenshots): a generated file that was already open in a tab suppressed the redirect entirely, and with the editor preview disabled the real source opened next to it instead of replacing it. Whether the file was open no longer matters (the cursor position tells a navigation from an intentional open), a leftover tab is closed after the redirect unless the user pinned it, and the source opens in preview mode only when `workbench.editor.enablePreview` is on, like VS Code's own Go to Definition. Overloads are resolved by parameter count.
 - **Go to Definition jumped to the wrong line after editing the file**: the generated auto-forwards header was only refreshed by *MQL: Create Configuration* and by `#include` regeneration (never in Minimal Mode), so its `#line` numbers lagged behind the source after edits. Two fixes: saving an entry-point `.mq4`/`.mq5` now refreshes its header (one scan, written atomically only on change, also in Minimal Mode), and while the file is open the redirect looks the definition up in the editor buffer, so even unsaved edits land on the right line. (refs #83)
 
 ## 1.6.3
